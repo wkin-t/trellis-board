@@ -94,15 +94,13 @@
     </header>
 
     <main class="main">
-      <!-- Tab 1: Tasks + Active Focus Outline + Live Progress + Stale Radar -->
+      <!-- Tab 1: Tasks (In-Progress Parent/Child First -> Live Edits -> Stale Radar) -->
       <section id="panel-tasks" class="tab-panel" role="tabpanel">
         <div id="active-focus-card" class="focus-card hidden"></div>
         <div id="live-now-card" class="live-now hidden"></div>
-        <div id="stale-banner" class="stale-banner hidden"></div>
-        <div id="dangling-banner" class="notice-strip hidden"></div>
         <div id="tasks-toolbar" class="toolbar hidden">
           <div class="segmented" role="group" aria-label="任务筛选">
-            <button type="button" class="seg-btn active" data-task-filter="active">未完成</button>
+            <button type="button" class="seg-btn active" data-task-filter="active">进行中优先</button>
             <button type="button" class="seg-btn" data-task-filter="risk">只看过时预警</button>
             <button type="button" class="seg-btn" data-task-filter="archived">已归档</button>
           </div>
@@ -119,6 +117,8 @@
           <input id="tasks-search" type="search" class="text-input" placeholder="搜索任务标题、目录名、分支或笔记…" autocomplete="off">
         </div>
         <div id="tasks-content"></div>
+        <div id="stale-banner" class="stale-banner hidden"></div>
+        <div id="dangling-banner" class="notice-strip hidden"></div>
       </section>
 
       <!-- Tab 2: Channels Board -->

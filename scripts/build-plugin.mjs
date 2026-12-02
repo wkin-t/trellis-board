@@ -3,7 +3,7 @@
  * packages/plugin/sidecars/trellis_board/dist/ so packages/plugin can be
  * distributed standalone outside this monorepo.
  */
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,5 +27,11 @@ for (const [srcRel, dstRel] of copies) {
   mkdirSync(dirname(dst), { recursive: true });
   cpSync(src, dst, { recursive: true });
 }
+
+writeFileSync(
+  join(distRoot, 'build-meta.json'),
+  JSON.stringify({ buildId: String(Date.now()), builtAt: new Date().toISOString() }, null, 2) + '\n',
+  'utf-8'
+);
 
 console.log(`[build:plugin] Built self-contained plugin assets at ${distRoot}`);

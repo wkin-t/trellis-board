@@ -14,6 +14,7 @@
     toggledStages: new Map(),  // `${taskDir}:${stageIndex}` -> boolean
     showCompletedChildren: false,
     showCompletedShelf: false,
+    showStaleShelf: false,
     showAllDirtyFiles: false,
     expandedTasks: new Set(),
     expandedMsgs: new Set(),
@@ -482,7 +483,15 @@
       return;
     }
 
-    const candidates = (proj.focusCandidates || [])
+    const hasNewBackend = Array.isArray(proj.focusCandidates);
+    const candidateDirs = hasNewBackend
+      ? proj.focusCandidates
+      : (proj.tasks || [])
+          .filter((t) => t.status === 'in_progress' || t.status === 'review' || (t.activeSessions && t.activeSessions.length > 0))
+          .slice(0, 8)
+          .map((t) => t.dirName);
+
+    const candidates = candidateDirs
       .map((dir) => proj.tasks.find((t) => t.dirName === dir))
       .filter(Boolean);
 
@@ -502,35 +511,58 @@
 
     const switcherPills = candidates.map((c) => {
       const isCur = c.dirName === focused.dirName;
+      const roleTag = c.orderedChildren && c.orderedChildren.length > 0 ? '[父] ' : c.parent ? '[子] ' : '';
       const pctTag = c.executionPlan ? ` ${c.executionPlan.done}/${c.executionPlan.total}` : c.subtaskProgress ? ` ${c.subtaskProgress.done}/${c.subtaskProgress.total}` : '';
-      return `<button type="button" class="focus-pill ${isCur ? 'active' : ''}" data-focus-task="${esc(c.dirName)}" title="${esc(c.dirName)} · ${esc(c.title)}">${esc(c.title)}${esc(pctTag)}</button>`;
+      return `<button type="button" class="focus-pill ${isCur ? 'active' : ''}" data-focus-task="${esc(c.dirName)}" title="${esc(c.dirName)} · ${esc(c.title)}">${esc(roleTag)}${esc(c.title)}${esc(pctTag)}</button>`;
     }).join('');
 
     const docButtons = (focused.files || []).slice(0, 6).map((f) =>
       `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}">${esc(f.relPath)}</button>`
     ).join('');
 
+    // If focused task is a child task, show parent breadcrumb + quick jump back to parent's ordered list
+    let parentBarHtml = '';
+    if (focused.parent) {
+      const parentTask = proj.tasks.find((t) => t.dirName === focused.parent);
+      const orderInfo = focused.childOrder && focused.parentChildTotal
+        ? `第 ${focused.childOrder} / ${focused.parentChildTotal} 项子任务`
+        : '子任务';
+      parentBarHtml = `
+        <div class="focus-parent-bar">
+          <span>所属父任务：<strong>${esc(focused.parentTitle || focused.parent)}</strong>（${esc(orderInfo)}）</span>
+          ${parentTask ? `<button type="button" class="mini-btn mini-btn-accent" data-focus-task="${esc(parentTask.dirName)}">查看父任务与全部子任务顺序</button>` : ''}
+        </div>
+      `;
+    }
+
+    const reloadNotice = !hasNewBackend
+      ? `<div class="notice-strip">后台 Sidecar 还在运行旧版本，请到「自定义 → 插件 → Trellis Board」关闭再重新开启一次，即可加载完整有序步骤树与父子任务顺序。</div>`
+      : '';
+
     const planHtml = renderExecutionPlanHtml(focused);
     const childrenHtml = renderOrderedChildrenHtml(focused);
-    const emptyPlanHint = !planHtml && !childrenHtml
+    const emptyPlanHint = hasNewBackend && !planHtml && !childrenHtml
       ? `<div class="muted-text">该任务目前暂无 <code>implement.md</code> 步骤清单或子任务列表。${focused.description ? `说明：${esc(focused.description)}` : ''}</div>`
       : '';
 
     el.innerHTML = `
+      ${reloadNotice}
       <div class="focus-switcher">
         <span class="focus-label">正在推进</span>
         ${switcherPills}
       </div>
+      ${parentBarHtml}
       <div class="task-top">
         <div class="task-title-wrap">
           <h2 class="task-title">${esc(focused.title)}</h2>
           <div class="task-dir">
             <span>${esc(focused.dirName)}</span>
-            ${focused.parentTitle ? `<span>属于：${esc(focused.parentTitle)}</span>` : ''}
             <span>最后改动 ${esc(formatRelativeTime(focused.lastActivityMs))}</span>
           </div>
         </div>
         <div class="task-badges">
+          ${focused.orderedChildren && focused.orderedChildren.length > 0 ? `<span class="pill pill-primary">父任务 · ${focused.orderedChildren.length} 子项</span>` : ''}
+          ${focused.parent ? `<span class="pill pill-primary">子任务${focused.childOrder ? ` #${focused.childOrder}` : ''}</span>` : ''}
           ${focused.activeSessions.length > 0 ? `<span class="pill pill-primary">会话活跃</span>` : ''}
           <span class="pill">${esc(focused.priority)}</span>
           <span class="pill">${esc(formatPhaseLabel(focused.phase))}</span>
@@ -685,6 +717,9 @@
       detailsHtml = `<div class="task-details">${blocks.join('')}</div>`;
     }
 
+    const showInlineChildren = !task.archived && task.orderedChildren && task.orderedChildren.length > 0 && !isExpanded && (task.status === 'in_progress' || task.status === 'review');
+    const inlineChildrenHtml = showInlineChildren ? renderOrderedChildrenHtml(task) : '';
+
     return `
       <article class="task-card ${freshnessClass}">
         <div class="task-top">
@@ -695,6 +730,7 @@
           <div class="task-badges">${badges.join('')}</div>
         </div>
         ${progressHtml}
+        ${inlineChildrenHtml}
         ${reasonsHtml}
         ${docButtons ? `<div class="doc-pills">${docButtons}</div>` : ''}
         <div class="task-actions">
@@ -756,23 +792,21 @@
         dirty.deleted ? `${dirty.deleted} 删除` : '',
       ].filter(Boolean).join(' · ');
 
-      const showLimit = state.showAllDirtyFiles ? 40 : 8;
-      const fileChips = (dirty.files || []).slice(0, showLimit).map((f) => {
-        if (f.uri) {
-          return `<button type="button" class="dirty-chip" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.path)}" title="点击打开 ${esc(f.path)}"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></button>`;
-        }
-        return `<span class="dirty-chip"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></span>`;
-      }).join('');
+      const fileChips = state.showAllDirtyFiles
+        ? (dirty.files || []).slice(0, 40).map((f) => {
+            if (f.uri) {
+              return `<button type="button" class="dirty-chip" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.path)}" title="点击打开 ${esc(f.path)}"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></button>`;
+            }
+            return `<span class="dirty-chip"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></span>`;
+          }).join('')
+        : '';
 
       parts.push(`
         <div class="live-now-head">
-          <span class="live-now-title"><span class="live-dot" aria-hidden="true"></span>工作区正在改动 ${dirty.total} 个文件</span>
-          <span class="muted-text">${esc(counts)}</span>
+          <span class="live-now-title"><span class="live-dot" aria-hidden="true"></span>工作区正在改动 ${dirty.total} 个文件 <span class="muted-text" style="font-weight:400">(${esc(counts)})</span></span>
+          <button type="button" class="mini-btn" data-toggle-dirty-files="1">${state.showAllDirtyFiles ? '收起文件' : '展开查看'}</button>
         </div>
-        <div class="live-files-wrap">
-          ${fileChips}
-          ${dirty.total > 8 ? `<button type="button" class="mini-btn" data-toggle-dirty-files="1">${state.showAllDirtyFiles ? '收起文件列表' : `展开其余 ${Math.min(40, dirty.total) - 8} 项`}</button>` : ''}
-        </div>
+        ${state.showAllDirtyFiles ? `<div class="live-files-wrap">${fileChips}</div>` : ''}
       `);
     }
 
@@ -889,23 +923,50 @@
       return;
     }
 
-    const primaryGroups = [
-      { key: 'active', label: '当前会话正在推进', dot: 'dot-active', items: list.filter((t) => t.freshness === 'active') },
-      { key: 'fresh', label: '近期活跃', dot: 'dot-fresh', items: list.filter((t) => t.freshness === 'fresh') },
-      { key: 'stale', label: '严重过时 / 疑似遗忘', dot: 'dot-stale', items: list.filter((t) => t.freshness === 'stale') },
-      { key: 'aging', label: '开始变凉 / 待跟进', dot: 'dot-aging', items: list.filter((t) => t.freshness === 'aging') },
-    ].filter((g) => g.items.length > 0);
-
+    const isInProgressStatus = (t) => t.status === 'in_progress' || t.status === 'review';
+    const ongoingItems = list.filter((t) =>
+      t.freshness === 'active' || t.freshness === 'fresh' || (isInProgressStatus(t) && t.freshness !== 'completed_unarchived' && t.idleDays < proj.thresholds.staleDays)
+    );
+    const ongoingSet = new Set(ongoingItems.map((t) => t.dirName));
+    const staleItems = list.filter((t) => !ongoingSet.has(t.dirName) && (t.freshness === 'stale' || t.freshness === 'aging'));
     const completedUnarchived = list.filter((t) => t.freshness === 'completed_unarchived');
-    let html = primaryGroups
-      .map((g) => `
-        <div class="group-block">
-          <div class="group-header"><span class="group-dot ${g.dot}"></span>${esc(g.label)} (${g.items.length})</div>
-          ${g.items.map(renderTaskCard).join('')}
-        </div>
-      `)
-      .join('');
 
+    let html = '';
+
+    // 1. Always render In-Progress Parent + Child tasks right on top
+    if (ongoingItems.length > 0 && state.taskFilter !== 'risk') {
+      html += `
+        <div class="group-block">
+          <div class="group-header"><span class="group-dot dot-active"></span>正在进行中 · 父任务与活跃任务 (${ongoingItems.length})</div>
+          ${ongoingItems.map(renderTaskCard).join('')}
+        </div>
+      `;
+    }
+
+    // 2. Render Stale / Forgotten tasks below ongoing work (collapsed when ongoing tasks exist in default view, always expanded in "只看过时预警" or search)
+    if (staleItems.length > 0) {
+      const staleExpanded = state.taskFilter === 'risk' || Boolean(q) || ongoingItems.length === 0 || state.showStaleShelf;
+      if (state.taskFilter === 'risk' || Boolean(q) || ongoingItems.length === 0) {
+        html += `
+          <div class="group-block">
+            <div class="group-header"><span class="group-dot dot-stale"></span>过时 / 待跟进提醒 (${staleItems.length})</div>
+            ${staleItems.map(renderTaskCard).join('')}
+          </div>
+        `;
+      } else {
+        html += `
+          <div class="group-block">
+            <button type="button" class="shelf-toggle" data-toggle-stale-shelf="1" aria-expanded="${staleExpanded ? 'true' : 'false'}">
+              <span><span class="group-dot dot-stale" style="display:inline-block;margin-right:6px"></span>疑似过时 / 久未更新任务 (${staleItems.length}) · 不遮挡当前进度</span>
+              <span>${staleExpanded ? '收起 ▾' : '点击展开检查 ▸'}</span>
+            </button>
+            ${staleExpanded ? staleItems.map(renderTaskCard).join('') : ''}
+          </div>
+        `;
+      }
+    }
+
+    // 3. Collapsible Completed-Unarchived shelf at bottom
     if (completedUnarchived.length > 0) {
       const shelfOpen = state.showCompletedShelf || Boolean(q);
       html += `
@@ -1543,6 +1604,12 @@
 
       if (e.target.closest('[data-toggle-completed-children]')) {
         state.showCompletedChildren = !state.showCompletedChildren;
+        renderTasksTab();
+        return;
+      }
+
+      if (e.target.closest('[data-toggle-stale-shelf]')) {
+        state.showStaleShelf = !state.showStaleShelf;
         renderTasksTab();
         return;
       }

@@ -337,3 +337,19 @@ test('scanTrellisWorkspace preserves ordered children across active and archived
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('evaluateTaskFreshness does not falsely mark 0-2 day active tasks stale in high-commit repos', () => {
+  const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+  const day = 24 * 60 * 60 * 1000;
+
+  const recentHighVelocity = evaluateTaskFreshness({
+    status: 'in_progress',
+    lastActivityMs: now - 2 * day,
+    nowMs: now,
+    commitsSinceLastActivity: 35,
+    staleDays: 7,
+    agingDays: 3,
+  });
+  assert.equal(recentHighVelocity.freshness, 'fresh');
+  assert.equal(recentHighVelocity.staleReasons.length, 0);
+});

@@ -692,23 +692,27 @@ export function evaluateTaskFreshness({
     score += 20 + (idleDays - agingDays) * 4;
   }
 
-  if (commitsSinceLastActivity >= 20) {
-    reasons.push(`自上次更新以来仓库新增 ${commitsSinceLastActivity}+ 次提交`);
-    score += 25;
-  } else if (commitsSinceLastActivity >= 8) {
-    reasons.push(`自上次更新以来仓库新增 ${commitsSinceLastActivity} 次提交`);
-    score += 12;
-  }
+  // Only treat repo commits / related-file changes as drift once the task has been idle >= agingDays,
+  // so high-velocity repos don't falsely mark 0-2 day active tasks as stale.
+  if (idleDays >= agingDays) {
+    if (commitsSinceLastActivity >= 20) {
+      reasons.push(`自上次更新以来仓库新增 ${commitsSinceLastActivity}+ 次提交`);
+      score += 25;
+    } else if (commitsSinceLastActivity >= 8) {
+      reasons.push(`自上次更新以来仓库新增 ${commitsSinceLastActivity} 次提交`);
+      score += 12;
+    }
 
-  if (relatedFilesChanged.length > 0) {
-    reasons.push(`${relatedFilesChanged.length} 个关联文件已被后续提交改动`);
-    score += Math.min(25, 10 + relatedFilesChanged.length * 5);
+    if (relatedFilesChanged.length > 0) {
+      reasons.push(`${relatedFilesChanged.length} 个关联文件已被后续提交改动`);
+      score += Math.min(25, 10 + relatedFilesChanged.length * 5);
+    }
   }
 
   if (branchMissing) {
     reasons.push('记录的 Git 分支已不存在');
     score += 15;
-  } else if (branchMismatch) {
+  } else if (branchMismatch && idleDays >= agingDays) {
     reasons.push('当前不在该任务记录的分支上');
     score += 6;
   }
@@ -722,12 +726,11 @@ export function evaluateTaskFreshness({
   let freshness = 'fresh';
   if (
     idleDays >= staleDays ||
-    commitsSinceLastActivity >= 20 ||
-    (relatedFilesChanged.length > 0 && idleDays >= agingDays) ||
+    (idleDays >= agingDays && (commitsSinceLastActivity >= 20 || relatedFilesChanged.length > 0)) ||
     score >= 45
   ) {
     freshness = 'stale';
-  } else if (idleDays >= agingDays || commitsSinceLastActivity >= 8 || score >= 20) {
+  } else if (idleDays >= agingDays || score >= 20) {
     freshness = 'aging';
   } else if (hasActiveSession) {
     freshness = 'active';
@@ -915,11 +918,10 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
  * Link parent tasks to ordered child summaries (preserving exact `children` / `subtasks` order)
  * and annotate child tasks with their parent's title.
  */
-function linkParentChildTasks(activeTasks, archivedIndexByDir) {
+function linkParentChildTasks(activeTasks, archivedIndexByDir, { nowMs, staleDays, agingDays }) {
   const activeByDir = new Map(activeTasks.map((t) => [t.dirName, t]));
 
   for (const t of activeTasks) {
-    // Also back-link children that only declare `parent` even if omitted from parent's array
     const orderedRefs = [];
     const seen = new Set();
     for (const rawRef of [...(t.children || []), ...(t.subtasks || [])]) {
@@ -941,12 +943,18 @@ function linkParentChildTasks(activeTasks, archivedIndexByDir) {
     let done = 0;
     let inProgress = 0;
     let pending = 0;
+    let latestChildActivityMs = t.lastActivityMs;
     const orderedChildren = [];
 
     orderedRefs.forEach((childDir, idx) => {
       const activeChild = activeByDir.get(childDir);
       if (activeChild) {
         activeChild.parentTitle = t.title;
+        activeChild.childOrder = idx + 1;
+        activeChild.parentChildTotal = orderedRefs.length;
+        if (activeChild.lastActivityMs > latestChildActivityMs) {
+          latestChildActivityMs = activeChild.lastActivityMs;
+        }
         const isDone = COMPLETED_STATUSES.has(String(activeChild.status).toLowerCase());
         if (isDone) done += 1;
         else if (activeChild.phase === 'implement' || activeChild.phase === 'review') inProgress += 1;
@@ -1020,6 +1028,27 @@ function linkParentChildTasks(activeTasks, archivedIndexByDir) {
       total: orderedChildren.length,
       percent: Math.round((done / orderedChildren.length) * 100),
     };
+
+    // Roll up child activity into parent so a parent with recently active children is not marked stale
+    if (!COMPLETED_STATUSES.has(String(t.status).toLowerCase()) && latestChildActivityMs > t.lastActivityMs) {
+      t.lastActivityMs = latestChildActivityMs;
+      t.lastActivityIso = new Date(latestChildActivityMs).toISOString();
+      const rolled = evaluateTaskFreshness({
+        status: t.status,
+        archived: false,
+        lastActivityMs: latestChildActivityMs,
+        nowMs,
+        activeSessions: t.activeSessions,
+        commitsSinceLastActivity: t.gitDrift.commitsSinceLastActivity,
+        relatedFilesChanged: t.gitDrift.relatedFilesChanged,
+        branchMismatch: t.gitDrift.branchMismatch,
+        branchMissing: t.gitDrift.branchMissing,
+        worktreeMissing: t.gitDrift.worktreeMissing,
+        staleDays,
+        agingDays,
+      });
+      Object.assign(t, rolled);
+    }
   }
 }
 
@@ -1187,9 +1216,27 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     })
   );
 
-  linkParentChildTasks(activeTasks, archiveScan.indexByDir);
+  linkParentChildTasks(activeTasks, archiveScan.indexByDir, { nowMs, staleDays, agingDays });
+
+  // Sort: in-progress / active tasks ALWAYS come first (newest touched first),
+  // followed by fresh planning, then stale/aging, then completed-unarchived.
+  const isOngoing = (t) =>
+    !COMPLETED_STATUSES.has(String(t.status).toLowerCase()) &&
+    (t.freshness === 'active' || t.freshness === 'fresh' || (t.phase === 'implement' && t.idleDays < staleDays) || (t.phase === 'review' && t.idleDays < staleDays));
 
   activeTasks.sort((a, b) => {
+    const ao = isOngoing(a) ? 0 : 1;
+    const bo = isOngoing(b) ? 0 : 1;
+    if (ao !== bo) return ao - bo;
+    if (ao === 0) {
+      // Among ongoing tasks: session-bound recent tasks first, then newest activity
+      const aSess = a.activeSessions.length > 0 ? 1 : 0;
+      const bSess = b.activeSessions.length > 0 ? 1 : 0;
+      if (Math.abs(b.lastActivityMs - a.lastActivityMs) <= 24 * HOUR_MS && bSess !== aSess) {
+        return bSess - aSess;
+      }
+      return b.lastActivityMs - a.lastActivityMs;
+    }
     const fa = FRESHNESS_ORDER[a.freshness] ?? 9;
     const fb = FRESHNESS_ORDER[b.freshness] ?? 9;
     if (fa !== fb) return fa - fb;
@@ -1199,20 +1246,10 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     return b.lastActivityMs - a.lastActivityMs;
   });
 
-  // Identify the current in-progress focus candidates (unfinished tasks that are active/fresh or recently touched)
+  // Top focus candidates: all ongoing parent + child tasks (in_progress / review / session-active)
   const focusCandidates = activeTasks
-    .filter((t) => !COMPLETED_STATUSES.has(String(t.status).toLowerCase()) && (t.freshness === 'active' || t.freshness === 'fresh' || t.phase === 'implement' || t.phase === 'review'))
-    .sort((a, b) => {
-      // Prioritize unfinished tasks that have a recent session OR very recent file activity
-      const aScore = (a.activeSessions.length > 0 && a.idleDays < staleDays ? 2 : 0) + (a.executionPlan ? 1 : 0);
-      const bScore = (b.activeSessions.length > 0 && b.idleDays < staleDays ? 2 : 0) + (b.executionPlan ? 1 : 0);
-      if (Math.abs(b.lastActivityMs - a.lastActivityMs) > 48 * HOUR_MS) {
-        return b.lastActivityMs - a.lastActivityMs;
-      }
-      if (bScore !== aScore) return bScore - aScore;
-      return b.lastActivityMs - a.lastActivityMs;
-    })
-    .slice(0, 8)
+    .filter((t) => isOngoing(t) || (t.phase === 'implement' && !COMPLETED_STATUSES.has(String(t.status).toLowerCase())))
+    .slice(0, 10)
     .map((t) => t.dirName);
 
   const activeDirSet = new Set(activeTasks.map((t) => t.dirName));

@@ -283,6 +283,12 @@ code, pre { font-family: var(--tb-mono); }
   border-color: var(--tb-primary); background: var(--tb-primary-soft);
   color: var(--tb-primary); font-weight: 600;
 }
+.focus-parent-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 9px; border-radius: var(--r-md);
+  background: var(--tb-bg); border: 1px solid var(--tb-line);
+  font-size: 11.5px; color: var(--tb-fg-2);
+}
 .focus-order-strip {
   padding: 6px 9px; border-radius: var(--r-md);
   background: var(--tb-primary-soft); color: var(--tb-fg);

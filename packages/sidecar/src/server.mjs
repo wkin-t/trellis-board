@@ -175,12 +175,24 @@ function readUiAsset(uiDir, filename) {
   return readFileSync(full, 'utf-8');
 }
 
+function readBuildId(metaPath) {
+  try {
+    if (!existsSync(metaPath)) return null;
+    const data = JSON.parse(readFileSync(metaPath, 'utf-8'));
+    return typeof data?.buildId === 'string' ? data.buildId : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Start the Antigravity SidecarApp (official sidecar_sdk runtime).
  */
 export async function startSidecar({ uiDir = DEFAULT_UI_DIR } = {}) {
   const { SidecarApp, Response } = await import('sidecar_sdk');
   const app = new SidecarApp();
+  const buildMetaPath = join(__dirname, '..', '..', 'build-meta.json');
+  const initialBuildId = readBuildId(buildMetaPath);
 
   app.page('/', () => {
     const html = readUiAsset(uiDir, 'index.html');
@@ -203,10 +215,30 @@ export async function startSidecar({ uiDir = DEFAULT_UI_DIR } = {}) {
     );
   }
 
-  app.api('/api/health', () => ({ ok: true, readOnly: true }), 'GET');
+  app.api('/api/health', () => ({ ok: true, readOnly: true, buildId: initialBuildId }), 'GET');
   app.api('/api/state', (data) => buildStatePayload(data), 'GET');
 
-  return app.run();
+  const server = await app.run();
+
+  // Self-reload gracefully when the plugin bundle on disk is updated (no file lock, relies on official restart_policy: always)
+  if (initialBuildId) {
+    const timer = setInterval(async () => {
+      const nextId = readBuildId(buildMetaPath);
+      if (nextId && nextId !== initialBuildId) {
+        clearInterval(timer);
+        console.log(`[trellis_board] Detected updated plugin build (${initialBuildId} -> ${nextId}); exiting gracefully for host restart.`);
+        try {
+          await app.close();
+        } catch {
+          // ignore close errors during shutdown
+        }
+        process.exit(0);
+      }
+    }, 5000);
+    timer.unref();
+  }
+
+  return server;
 }
 
 export { DEFAULT_UI_DIR, STATIC_FILES };
