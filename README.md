@@ -1,54 +1,110 @@
-# Trellis Board (Antigravity Plugin Monorepo)
+# Trellis Board
 
-一个**纯只读**的 Antigravity 桌面端 Sidecar UI 插件，参考原生 Swarm 面板的交互与主题体系，专门为 **Trellis** 工作流打造，核心解决**“创建了任务后遗忘、做着做着变成过时任务”**的痛点，并同时监控 Trellis Multi-Agent Channels。
+[中文文档](./README.zh-CN.md)
 
-## 功能特性
+A **read-only** sidecar UI plugin for **Google Antigravity** desktop that brings a native Swarm-style live panel to **[Trellis](https://www.npmjs.com/package/@mindfoldhq/trellis)** workflows.
 
-- **Tasks + 过时/遗忘任务雷达（Stale Radar）**
-  - 自动读取当前 Antigravity 工作区的 `.trellis/tasks/`、`.trellis/.runtime/sessions/*.json`（及旧版 `.current-task`）与 `.trellis/tasks/archive/`。
-  - 基于任务目录最新文件修改时间 + 只读 Git 漂移检测（停滞期间仓库新增 commit 数、`relatedFiles` 是否已被后续提交改动、分支/worktree 漂移），自动分层标注：**严重过时 / 开始变凉 / 会话活跃 / 近期活跃 / 已完成待归档**。
-  - 支持 `3天 / 7天 / 14天` 过时阈值实时切换，以及失效 Session 指针提醒。
-  - 点击任务下的 `prd.md`、`design.md`、`implement.md`、`task.json` 等文件，直接在 Antigravity 右侧编辑器打开。
-  - 一键复制**复核提示词**、`task.py start` 续做命令或 `task.py archive` 归档命令（后端保持严格只读）。
-- **Channels Board / Workers / Graph / Forum Threads**
-  - 自动发现 `~/.trellis/channels/` 下的多 Agent 频道，优先匹配当前工作区对应的项目桶。
-  - 实时轮询（ETag 短路）展示消息与事件流、Worker 生命周期与待读数、SVG 交互拓扑图与 Forum 主题帖时间线。
-- **Workspace Docs**
-  - 一览 `.trellis/workflow.md`、`.trellis/spec/` 规范与 `.trellis/workspace/` 进度日志，点击直开。
+Built to solve two everyday pain points:
+1. **Track live progress cleanly**: See active parent/child task hierarchies, exact execution stage order from `implement.md`, the highlighted next step, and working-tree file edits—all pinned under an Excel-style frozen summary bar.
+2. **Never forget or lose track of tasks**: A built-in **Stale Task Radar** detects idle tasks, Git commit drift, modified `relatedFiles`, missing branches/worktrees, and completed-but-unarchived tasks without cluttering your active work.
 
-## Monorepo 结构
+---
+
+## Features
+
+### 1. Tasks, Ordered Execution Outline & Stale Radar (`Tasks` tab)
+- **Frozen Total Progress Dock**: Pins the focused task's title, overall completion bar, active stage, and execution order directly beneath the tab bar while you scroll through detailed steps (toggleable with one click).
+- **Single-Row Active Task Switcher**: Custom Antigravity-style popover menu grouped by *Active Session* and *Other In-Progress*, sorted by session activity → priority (`P0`–`P3`) → recency.
+- **Ordered Execution Stages (`implement.md`)**: Parses stage headings (`##`), sub-groups (`###` / bold labels), checklist items (`- [x]` / `- [ ]`), commit hashes, and execution-order notes. Completed stages auto-collapse; the current stage auto-expands with sticky stage/subgroup headers and 2-line progressive disclosure (click any step to expand full notes).
+- **Ordered Parent → Children Pipeline**: Preserves the exact `children` / `subtasks` order across active and archived tasks, rolls child activity up to parent freshness, and lets you jump seamlessly between parent and child tasks.
+- **Stale / Forgotten Task Radar**: Adjustable `3d / 7d / 14d` thresholds combining directory mtime with read-only Git drift checks (only flags commit drift after `agingDays` so high-velocity repos never get false positives). One-click copy for review prompts, `task.py start`, and `task.py archive`.
+- **Live Working-Tree Strip**: Collapsible single-row readout of uncommitted `git status` files; click any file or task doc (`implement.md`, `prd.md`, `design.md`, `task.json`) to open it directly in Antigravity's editor pane.
+
+### 2. Multi-Agent Trellis Channels (`Board` / `Workers` / `Graph` tabs)
+- Auto-discovers channels in `~/.trellis/channels/` (or `TRELLIS_CHANNEL_ROOT`) and prioritizes channels matching the active workspace bucket.
+- **Board**: Live message/event feed with search, event kind filters (`Messages` / `All` / `Alerts`), participant filtering, and `Follow` auto-scroll.
+- **Workers**: Displays lifecycle (`mid-turn` / `idle` / `done` / `error` / `killed`), unread pending count, and live in-turn activity parsed from Claude & Codex `progress` events (tool calls, MCP calls, streaming commentary, and recent step trail).
+- **Graph & Forum Threads**: Zero-dependency interactive SVG communication graph (click a node to filter the Board) plus structured thread timelines for `forum` channels.
+
+### 3. Project Docs (`Docs` tab)
+- Quick access to `.trellis/workflow.md`, `.trellis/spec/**`, and `.trellis/workspace/**` developer journals—click to open directly in the host editor.
+
+### 4. Native Look & Ultra-Low Footprint
+- **Native Antigravity Aesthetic**: Airy borderless monochrome UI synced automatically to Antigravity's light/dark CSS theme variables (`preload.js`). Zero external fonts or CDN requests.
+- **Minimal CPU Overhead**: Per-task `mtime/size` disk cache, Git `HEAD`-keyed drift cache, TTL archive/docs cache, ETag short-circuiting, and adaptive polling (`5s` normal / `2s` when a channel worker is mid-turn / `60s` when hidden). Benchmarked at **~14 ms** average warm poll on a repo with 50 active tasks and 327 archived tasks.
+
+---
+
+## Requirements
+
+- **Antigravity Desktop** (with Sidecar & Plugin support)
+- **Node.js `>= 20.0.0`** (zero npm runtime dependencies)
+- **Git** (optional, for read-only working-tree and commit-drift indicators)
+- Projects using **Trellis** (`.trellis/` and/or `~/.trellis/channels/`)
+
+---
+
+## Quick Install
+
+```bash
+git clone https://github.com/wkin-t/trellis-board.git
+cd trellis-board
+npm run install:plugin
+```
+
+That's it:
+1. `npm run install:plugin` builds a self-contained bundle and copies it into `~/.gemini/config/plugins/trellis-board` (without modifying `~/.gemini/config/config.json`).
+2. Antigravity discovers the plugin automatically. Open **Trellis** from the conversation header `+` menu, or toggle it in **Customizations → Plugins → Trellis Board**.
+3. On subsequent updates, simply re-run `npm run install:plugin`—the sidecar detects the updated `build-meta.json` and restarts cleanly via `restart_policy: "always"`.
+
+> **Note for Windows users**: Antigravity's plugin scanner skips Windows Directory Junctions (`ReparsePoint`), and a running sidecar holds its working directory handle. `install:plugin` intentionally installs as a real directory and updates files in-place so upgrades succeed without manual process kills.
+
+---
+
+## Monorepo Layout
 
 ```text
 trellis-board/
 ├── packages/
-│   ├── core/      # @trellis-board/core — 纯只读扫描器（Tasks + Stale Radar + Channels + 路径安全）
-│   ├── sidecar/   # @trellis-board/sidecar — Sidecar HTTP API 与独立预览服务
-│   ├── ui/        # @trellis-board/ui — 零外部 CDN 的暗/亮主题自适应前端
-│   └── plugin/    # 可直接挂载或打包分发的 Antigravity 插件包（plugin.json / sidecar.json / SKILL.md / logo.svg）
+│   ├── core/      # @trellis-board/core — pure read-only scanners, parsers, reducers & path guards
+│   ├── sidecar/   # @trellis-board/sidecar — Antigravity SidecarApp HTTP API & standalone preview server
+│   ├── ui/        # @trellis-board/ui — zero-CDN vanilla HTML/CSS/JS frontend
+│   └── plugin/    # Installable Antigravity plugin manifest, sidecar.json, Skill & SVG logo
 └── scripts/
-    ├── build-plugin.mjs    # 打包自包含 dist 到 packages/plugin
-    └── install-plugin.mjs  # 构建并安装为真实插件目录 ~/.gemini/config/plugins/trellis-board
+    ├── build-plugin.mjs    # Bundles self-contained dist/ into packages/plugin
+    └── install-plugin.mjs  # Builds & installs/updates ~/.gemini/config/plugins/trellis-board
 ```
 
-## 合规与安全设计（Google / Antigravity ToS）
+---
 
-- 仅使用 Antigravity 官方公开的插件与 Sidecar 扩展接口（`plugin.json`、`sidecar.json`、`sidecar_sdk`、`SKILL.md`）。
-- 绝不修改任何 Antigravity 内置文件或 `~/.gemini/config/config.json`，不调用受限 RPC。
-- 严格**本地纯只读**（`allows_user_interactions: false`，仅注册 `GET` 路由），只读取本地 `.trellis/` 与 `~/.trellis/channels/`，无任何外部网络请求或 CDN 依赖。
-- 所有文件打开 URI 均经 `realpath` 边界校验，拒绝工作区外路径穿越。
+## Development & Testing
 
-## 使用与开发
-
-```powershell
-# 运行全部单元测试
+```bash
+# Run all unit tests (Node built-in test runner, zero deps)
 npm test
 
-# 构建并安装插件到 Antigravity（写入真实目录，避免 Windows Junction 被跳过）
-npm run install:plugin
-
-# 本地浏览器独立预览（可传 ?workspace=C:\path\to\project）
+# Preview locally in any browser (pass any local Trellis project path via ?workspace=)
 npm run dev
+# Then open: http://127.0.0.1:4791/?workspace=/path/to/your/project
 
-# 仅构建自包含插件产物
+# Build standalone plugin bundle only
 npm run build:plugin
+
+# Build & update installed Antigravity plugin
+npm run install:plugin
 ```
+
+---
+
+## Security, Privacy & Compliance
+
+- **100% Read-Only**: Declares `allows_user_interactions: false`, registers `GET` routes only, and never mutates `.trellis/`, Git state, or `~/.gemini/config/config.json`.
+- **Official Extension Surface Only**: Uses Antigravity's documented plugin manifest (`plugin.json`), sidecar manifest (`sidecar.json`), `sidecar_sdk`, and `SKILL.md` conventions.
+- **Strictly Local & Zero Telemetry**: Binds to `127.0.0.1` only; reads only the active workspace (or an explicitly entered local directory) and `~/.trellis/channels/`. Strict Content Security Policy (`default-src 'self'`) with zero outbound network calls.
+- **Path-Traversal Guard**: Every file URI passed to the editor is verified via `realpath` containment against the resolved project root.
+
+---
+
+## License
+
+[MIT](./LICENSE)
