@@ -15,6 +15,7 @@
     focusMenuOpen: false,
     freezeHeader: true,
     toggledStages: new Map(),  // `${taskDir}:${stageIndex}` -> boolean
+    expandedSteps: new Set(),  // `${taskDir}:${stageIndex}:${sgIdx}:${order}`
     showCompletedChildren: false,
     showCompletedShelf: false,
     showStaleShelf: false,
@@ -423,19 +424,34 @@
 
       let bodyHtml = '';
       if (isOpen) {
-        bodyHtml = `<div class="stage-body">${st.subgroups.map((sg) => {
+        bodyHtml = `<div class="stage-body">${st.subgroups.map((sg, sgIdx) => {
           const sgHead = sg.title
             ? `<div class="subgroup-title"><span>${renderInlineMd(sg.title)}</span><span class="muted-text">${sg.done}/${sg.total}</span></div>`
             : '';
           const itemsHtml = sg.items.map((it) => {
-            const rowCls = it.done ? 'is-done' : it.isNext ? 'is-next' : '';
+            const stepKey = `${task.dirName}:${st.index}:${sgIdx}:${it.order}`;
+            const stepExpanded = state.expandedSteps.has(stepKey);
+            const hasExtra = (it.notes && it.notes.length > 0) || (it.fullText && it.fullText.length > 68);
+            const rowCls = [
+              it.done ? 'is-done' : it.isNext ? 'is-next' : '',
+              stepExpanded ? 'is-step-expanded' : '',
+            ].filter(Boolean).join(' ');
             const checkIcon = it.done ? ICONS.check : it.isNext ? ICONS.current : ICONS.pending;
-            const notesHtml = (it.notes || []).map((n) => `<div class="step-subnote">${renderInlineMd(n)}</div>`).join('');
+            const displayText = stepExpanded ? (it.fullText || it.text) : it.text;
+            const notesHtml = stepExpanded
+              ? (it.notes || []).map((n) => `<div class="step-subnote">${renderInlineMd(n)}</div>`).join('')
+              : '';
+            const extraTag = hasExtra
+              ? `<span class="step-more-tag">${stepExpanded ? '收起' : it.notes?.length ? `+${it.notes.length} 补充` : '全文'}</span>`
+              : '';
             return `
-              <div class="step-row ${rowCls}" title="${esc(it.fullText || it.text)}">
+              <div class="step-row ${rowCls}" data-toggle-step="${esc(stepKey)}" title="${stepExpanded ? '点击收起' : '点击展开完整内容'}">
                 <span class="step-check">${checkIcon}<span class="step-num">${it.order}.</span></span>
                 <div class="step-content">
-                  <div class="step-text">${renderInlineMd(it.text)}</div>
+                  <div class="step-headline-row">
+                    <div class="step-text">${renderInlineMd(displayText)}</div>
+                    ${extraTag}
+                  </div>
                   ${notesHtml}
                 </div>
               </div>
@@ -668,7 +684,7 @@
     const nextDir = curIdx >= 0 && curIdx < listForSelect.length - 1 ? listForSelect[curIdx + 1].dirName : '';
     const curProg = formatProgTag(focused);
 
-    const docButtons = (focused.files || []).slice(0, 6).map((f) =>
+    const docButtons = (focused.files || []).slice(0, 4).map((f) =>
       `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}">${ICONS.doc}<span>${esc(f.relPath)}</span></button>`
     ).join('');
 
@@ -718,26 +734,13 @@
         ` : ''}
       </div>
       ${parentBarHtml}
-      <div class="task-top">
-        <div class="task-title-wrap">
-          <h2 class="task-title">${esc(focused.title)}</h2>
-          <div class="task-dir">
-            <span>${esc(focused.dirName)}</span>
-            <span>最后改动 ${esc(formatRelativeTime(focused.lastActivityMs))}</span>
-          </div>
-        </div>
-        <div class="task-badges">
-          ${focused.orderedChildren && focused.orderedChildren.length > 0 ? `<span class="pill pill-primary">父任务 · ${focused.orderedChildren.length} 子项</span>` : ''}
-          ${focused.parent ? `<span class="pill pill-primary">子任务${focused.childOrder ? ` #${focused.childOrder}` : ''}</span>` : ''}
-          ${focused.activeSessions.length > 0 ? `<span class="pill pill-primary">会话活跃</span>` : ''}
-          <span class="pill">${esc(focused.priority)}</span>
-          <span class="pill">${esc(formatPhaseLabel(focused.phase))}</span>
-        </div>
+      <div class="focus-meta-row">
+        <span><code>${esc(focused.dirName)}</code> · 更新于 ${esc(formatRelativeTime(focused.lastActivityMs))}</span>
+        <div class="doc-pills">${docButtons}</div>
       </div>
       ${planHtml}
       ${childrenHtml}
       ${emptyPlanHint}
-      ${docButtons ? `<div class="doc-pills">${docButtons}</div>` : ''}
     `;
   }
 
@@ -898,16 +901,17 @@
         ${progressHtml}
         ${inlineChildrenHtml}
         ${reasonsHtml}
-        ${docButtons ? `<div class="doc-pills">${docButtons}</div>` : ''}
         <div class="task-actions">
           <div class="action-group">
             ${!task.archived && (task.executionPlan || (task.orderedChildren && task.orderedChildren.length > 0)) ? `<button type="button" class="mini-btn mini-btn-accent" data-focus-task="${esc(task.dirName)}">置顶看步骤</button>` : ''}
-            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.reviewPrompt)}" data-copy-label="已复制复核提示词，可直接发给 Agent">复制复核提示词</button>` : ''}
-            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.start)}" data-copy-label="已复制续做命令">复制 start</button>` : ''}
-            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.archive)}" data-copy-label="已复制归档命令">复制 archive</button>` : ''}
+            ${task.primaryDoc ? `<button type="button" class="mini-btn" data-open-uri="${esc(task.primaryDoc.uri)}" data-open-name="${esc(task.primaryDoc.relPath)}">${ICONS.doc}<span>${esc(task.primaryDoc.relPath)}</span></button>` : ''}
+            ${isExpanded && !task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.reviewPrompt)}" data-copy-label="已复制复核提示词，可直接发给 Agent">复制复核词</button>` : ''}
+            ${isExpanded && !task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.start)}" data-copy-label="已复制续做命令">start</button>` : ''}
+            ${isExpanded && !task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.archive)}" data-copy-label="已复制归档命令">archive</button>` : ''}
           </div>
-          <button type="button" class="mini-btn" data-toggle-task="${esc(task.relDir)}">${isExpanded ? '收起详情' : '展开步骤/详情'}</button>
+          <button type="button" class="mini-btn" data-toggle-task="${esc(task.relDir)}">${isExpanded ? '收起' : '详情'}</button>
         </div>
+        ${isExpanded && docButtons ? `<div class="doc-pills">${docButtons}</div>` : ''}
         ${detailsHtml}
       </article>
     `;
@@ -1777,6 +1781,15 @@
 
       if (e.target.closest('[data-scroll-top]')) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const toggleStepRow = e.target.closest('[data-toggle-step]');
+      if (toggleStepRow) {
+        const key = toggleStepRow.getAttribute('data-toggle-step');
+        if (state.expandedSteps.has(key)) state.expandedSteps.delete(key);
+        else state.expandedSteps.add(key);
+        renderTasksTab();
         return;
       }
 
