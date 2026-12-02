@@ -987,12 +987,12 @@
 
     return `
       <article class="task-card ${freshnessClass}" data-task-rel="${esc(task.relDir)}">
-        <div class="task-top">
-          <div class="task-title-wrap">
+        <div class="task-head">
+          <div class="task-top">
             <h3 class="task-title">${esc(task.title)}</h3>
-            <div class="task-dir">${metaBits}</div>
+            <div class="task-badges">${badges.join('')}</div>
           </div>
-          <div class="task-badges">${badges.join('')}</div>
+          <div class="task-dir">${metaBits}</div>
         </div>
         ${progressHtml}
         ${inlineChildrenHtml}

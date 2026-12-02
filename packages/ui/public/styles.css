@@ -769,18 +769,27 @@ code, pre { font-family: var(--tb-mono); }
 .task-card:hover { background: var(--tb-subtle); }
 .task-card:last-child { border-bottom: none; }
 
-.task-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.task-title-wrap { min-width: 0; flex: 1 1 auto; }
+.task-head {
+  display: flex; flex-direction: column; gap: 5px;
+}
+.task-top {
+  display: flex; align-items: baseline; justify-content: space-between;
+  flex-wrap: wrap; gap: 6px 10px;
+}
 .task-title {
   margin: 0; font-size: 13px; font-weight: 600; color: var(--tb-fg);
-  letter-spacing: -0.01em; word-break: break-word; line-height: 1.4;
+  letter-spacing: -0.01em; word-break: break-word; line-height: 1.45;
+  flex: 1 1 240px; min-width: 0;
 }
 .task-dir {
   font-size: 11.5px; color: var(--tb-fg-muted);
-  margin-top: 2px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 3px 10px; flex-wrap: wrap;
 }
 .task-dir code, .mono-subtle { font-family: var(--tb-mono); font-size: 11px; color: var(--tb-fg-faint); }
-.task-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex: none; justify-content: flex-end; }
+.task-badges {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  flex: 0 1 auto; min-width: 0;
+}
 
 /* Ultra-quiet pills */
 .pill {
