@@ -13,7 +13,6 @@
     taskSearch: '',
     focusedTaskDir: '',
     focusMenuOpen: false,
-    freezeHeader: true,
     toggledStages: new Map(),  // `${taskDir}:${stageIndex}` -> boolean
     expandedSteps: new Set(),  // `${taskDir}:${stageIndex}:${sgIdx}:${order}`
     showCompletedChildren: false,
@@ -87,7 +86,6 @@
     chevDown: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>',
     chevRight: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 4.5 9.8 8l-3.6 3.5"/></svg>',
     chevLeft: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 4.5 6.2 8l3.6 3.5"/></svg>',
-    pin: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 4 2.3 2v1H4v-1l2.3-2-.8-4ZM8 9.5V14"/></svg>',
     arrowUp: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7"/></svg>',
     doc: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5h5l2.5 2.5v8.5h-7.5zM9.5 2.5V5H12"/></svg>',
   };
@@ -113,11 +111,74 @@
     const frozen = $('frozen-summary');
     const headerH = header ? Math.round(header.getBoundingClientRect().height) : 88;
     document.documentElement.style.setProperty('--tb-header-h', `${headerH}px`);
-    const frozenVisible = frozen && !frozen.classList.contains('hidden') && state.freezeHeader;
+    const frozenVisible = frozen && !frozen.classList.contains('hidden');
     const frozenH = frozenVisible ? Math.round(frozen.getBoundingClientRect().height) : 0;
     const stageTop = headerH + frozenH;
+    const openStageHead = document.querySelector('.stage-box.is-open > .stage-header');
+    const stageHeadH = openStageHead ? Math.round(openStageHead.getBoundingClientRect().height) : 38;
+    const subTop = stageTop + stageHeadH;
     document.documentElement.style.setProperty('--tb-sticky-stage-top', `${stageTop}px`);
-    document.documentElement.style.setProperty('--tb-sticky-sub-top', `${stageTop + 33}px`);
+    document.documentElement.style.setProperty('--tb-sticky-sub-top', `${subTop}px`);
+    return { headerH, frozenH, stageTop, stageHeadH, subTop };
+  }
+
+  function findByAttr(root, attr, value) {
+    if (!root) return null;
+    const nodes = root.querySelectorAll(`[${attr}]`);
+    for (const node of nodes) {
+      if (node.getAttribute(attr) === value) return node;
+    }
+    return null;
+  }
+
+  function getScopeDescriptor(el) {
+    if (!el) return { kind: 'doc', taskRel: '' };
+    if (el.closest('#active-focus-card')) return { kind: 'focus', taskRel: '' };
+    const card = el.closest('.task-card[data-task-rel]');
+    if (card) return { kind: 'card', taskRel: card.getAttribute('data-task-rel') || '' };
+    return { kind: 'doc', taskRel: '' };
+  }
+
+  function resolveScopeRoot(scope) {
+    if (scope.kind === 'focus') return $('active-focus-card');
+    if (scope.kind === 'card') return findByAttr($('tasks-content'), 'data-task-rel', scope.taskRel);
+    return document;
+  }
+
+  // Keeps the clicked toggle/header visually anchored across innerHTML re-renders,
+  // preventing viewport jumps when collapsing a sticky stage header or long expanded item.
+  function preserveAnchorScroll(anchorEl, findAfterEl, renderFn, getMinVisibleTop) {
+    if (!anchorEl) {
+      renderFn();
+      return;
+    }
+    const beforeTop = anchorEl.getBoundingClientRect().top;
+    const wasFocusVisible =
+      document.activeElement === anchorEl &&
+      typeof anchorEl.matches === 'function' &&
+      anchorEl.matches(':focus-visible');
+
+    renderFn();
+    const metrics = syncStickyOffsets();
+    const afterEl = findAfterEl();
+    if (!afterEl) return;
+
+    const minTop = typeof getMinVisibleTop === 'function'
+      ? getMinVisibleTop(metrics)
+      : metrics.stageTop;
+    const targetTop = Math.max(beforeTop, minTop);
+    const afterTop = afterEl.getBoundingClientRect().top;
+    const delta = afterTop - targetTop;
+    if (Math.abs(delta) > 1) {
+      window.scrollTo({
+        top: Math.max(0, window.scrollY + delta),
+        left: window.scrollX,
+        behavior: 'instant',
+      });
+    }
+    if (wasFocusVisible && typeof afterEl.focus === 'function') {
+      afterEl.focus({ preventScroll: true });
+    }
   }
 
   function showToast(msg) {
@@ -560,8 +621,6 @@
     }
 
     el.classList.remove('hidden');
-    el.classList.toggle('is-unpinned', !state.freezeHeader);
-    $('panel-tasks').classList.toggle('unfrozen', !state.freezeHeader);
 
     let pct = 0;
     let statText = '';
@@ -589,8 +648,7 @@
         <span class="frozen-title" title="${esc(focused.dirName)} · ${esc(focused.title)}">${esc(focused.title)}</span>
         <span class="frozen-stat"><strong>${pct}%</strong> · ${esc(statText.replace(/\s*\(\d+%\)$/, ''))}</span>
         <div class="frozen-actions">
-          <button type="button" class="ghost-btn ${state.freezeHeader ? 'is-active' : ''}" data-toggle-freeze="1" title="${state.freezeHeader ? '当前已冻结，点击取消冻结' : '点击冻结总进度在顶部'}">${ICONS.pin}<span>${state.freezeHeader ? '已冻结' : '冻结'}</span></button>
-          <button type="button" class="ghost-btn" data-scroll-top="1" title="回到顶部">${ICONS.arrowUp}</button>
+          <button type="button" class="ghost-btn is-icon-only" data-scroll-top="1" aria-label="回到顶部" title="回到顶部">${ICONS.arrowUp}</button>
         </div>
       </div>
       <div class="progress-track"><div class="progress-fill ${pct >= 100 ? 'is-complete' : ''}" style="width:${pct}%"></div></div>
@@ -598,6 +656,7 @@
       ${orderLine}
     `;
 
+    syncStickyOffsets();
     requestAnimationFrame(syncStickyOffsets);
   }
 
@@ -890,7 +949,7 @@
     const inlineChildrenHtml = showInlineChildren ? renderOrderedChildrenHtml(task) : '';
 
     return `
-      <article class="task-card ${freshnessClass}">
+      <article class="task-card ${freshnessClass}" data-task-rel="${esc(task.relDir)}">
         <div class="task-top">
           <div class="task-title-wrap">
             <h3 class="task-title">${esc(task.title)}</h3>
@@ -1773,12 +1832,6 @@
         return;
       }
 
-      if (e.target.closest('[data-toggle-freeze]')) {
-        state.freezeHeader = !state.freezeHeader;
-        renderTasksTab();
-        return;
-      }
-
       if (e.target.closest('[data-scroll-top]')) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
@@ -1787,9 +1840,18 @@
       const toggleStepRow = e.target.closest('[data-toggle-step]');
       if (toggleStepRow) {
         const key = toggleStepRow.getAttribute('data-toggle-step');
-        if (state.expandedSteps.has(key)) state.expandedSteps.delete(key);
-        else state.expandedSteps.add(key);
-        renderTasksTab();
+        const scope = getScopeDescriptor(toggleStepRow);
+        const hasSubgroup = Boolean(toggleStepRow.closest('.stage-body')?.querySelector('.subgroup-title'));
+        preserveAnchorScroll(
+          toggleStepRow,
+          () => findByAttr(resolveScopeRoot(scope), 'data-toggle-step', key),
+          () => {
+            if (state.expandedSteps.has(key)) state.expandedSteps.delete(key);
+            else state.expandedSteps.add(key);
+            renderTasksTab();
+          },
+          (m) => (hasSubgroup ? m.subTop + 34 : m.subTop + 4)
+        );
         return;
       }
 
@@ -1798,8 +1860,16 @@
         const key = toggleStageBtn.getAttribute('data-toggle-stage');
         const defOpen = toggleStageBtn.getAttribute('data-default-open') === '1';
         const curOpen = state.toggledStages.has(key) ? state.toggledStages.get(key) : defOpen;
-        state.toggledStages.set(key, !curOpen);
-        renderTasksTab();
+        const scope = getScopeDescriptor(toggleStageBtn);
+        preserveAnchorScroll(
+          toggleStageBtn,
+          () => findByAttr(resolveScopeRoot(scope), 'data-toggle-stage', key),
+          () => {
+            state.toggledStages.set(key, !curOpen);
+            renderTasksTab();
+          },
+          (m) => m.stageTop
+        );
         return;
       }
 
@@ -1813,36 +1883,76 @@
         return;
       }
 
-      if (e.target.closest('[data-toggle-completed-children]')) {
-        state.showCompletedChildren = !state.showCompletedChildren;
-        renderTasksTab();
+      const toggleCompletedChildrenBtn = e.target.closest('[data-toggle-completed-children]');
+      if (toggleCompletedChildrenBtn) {
+        const scope = getScopeDescriptor(toggleCompletedChildrenBtn);
+        preserveAnchorScroll(
+          toggleCompletedChildrenBtn,
+          () => resolveScopeRoot(scope)?.querySelector('[data-toggle-completed-children]'),
+          () => {
+            state.showCompletedChildren = !state.showCompletedChildren;
+            renderTasksTab();
+          },
+          (m) => m.stageTop + 8
+        );
         return;
       }
 
-      if (e.target.closest('[data-toggle-stale-shelf]')) {
-        state.showStaleShelf = !state.showStaleShelf;
-        renderTasksTab();
+      const toggleStaleShelfBtn = e.target.closest('[data-toggle-stale-shelf]');
+      if (toggleStaleShelfBtn) {
+        preserveAnchorScroll(
+          toggleStaleShelfBtn,
+          () => document.querySelector('[data-toggle-stale-shelf]'),
+          () => {
+            state.showStaleShelf = !state.showStaleShelf;
+            renderTasksTab();
+          },
+          (m) => m.stageTop + 8
+        );
         return;
       }
 
-      if (e.target.closest('[data-toggle-completed-shelf]')) {
-        state.showCompletedShelf = !state.showCompletedShelf;
-        renderTasksTab();
+      const toggleCompletedShelfBtn = e.target.closest('[data-toggle-completed-shelf]');
+      if (toggleCompletedShelfBtn) {
+        preserveAnchorScroll(
+          toggleCompletedShelfBtn,
+          () => document.querySelector('[data-toggle-completed-shelf]'),
+          () => {
+            state.showCompletedShelf = !state.showCompletedShelf;
+            renderTasksTab();
+          },
+          (m) => m.stageTop + 8
+        );
         return;
       }
 
-      if (e.target.closest('[data-toggle-dirty-files]')) {
-        state.showAllDirtyFiles = !state.showAllDirtyFiles;
-        renderLiveNowCard();
+      const toggleDirtyBtn = e.target.closest('[data-toggle-dirty-files]');
+      if (toggleDirtyBtn) {
+        preserveAnchorScroll(
+          toggleDirtyBtn,
+          () => document.querySelector('[data-toggle-dirty-files]'),
+          () => {
+            state.showAllDirtyFiles = !state.showAllDirtyFiles;
+            renderLiveNowCard();
+          },
+          (m) => m.stageTop + 8
+        );
         return;
       }
 
       const toggleTaskBtn = e.target.closest('[data-toggle-task]');
       if (toggleTaskBtn) {
         const key = toggleTaskBtn.getAttribute('data-toggle-task');
-        if (state.expandedTasks.has(key)) state.expandedTasks.delete(key);
-        else state.expandedTasks.add(key);
-        renderTasksTab();
+        preserveAnchorScroll(
+          toggleTaskBtn,
+          () => findByAttr($('tasks-content'), 'data-toggle-task', key),
+          () => {
+            if (state.expandedTasks.has(key)) state.expandedTasks.delete(key);
+            else state.expandedTasks.add(key);
+            renderTasksTab();
+          },
+          (m) => m.stageTop + 8
+        );
         return;
       }
 
@@ -1931,8 +2041,11 @@
 
     window.addEventListener('resize', () => syncStickyOffsets());
     const headerEl = document.querySelector('.header');
-    if (headerEl && typeof ResizeObserver !== 'undefined') {
-      new ResizeObserver(() => syncStickyOffsets()).observe(headerEl);
+    const frozenEl = $('frozen-summary');
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => syncStickyOffsets());
+      if (headerEl) ro.observe(headerEl);
+      if (frozenEl) ro.observe(frozenEl);
     }
   }
 

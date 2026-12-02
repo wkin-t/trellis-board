@@ -33,7 +33,7 @@ Built to solve two everyday pain points:
 ## Features
 
 ### 1. Tasks, Ordered Execution Outline & Stale Radar (`Tasks` tab)
-- **Frozen Total Progress Dock**: Pins the focused task's title, overall completion bar, active stage, and execution order directly beneath the tab bar while you scroll through detailed steps (toggleable with one click).
+- **Frozen Total Progress Dock**: Pins the focused task's title, overall completion bar, active stage, and execution order directly beneath the tab bar while you scroll through detailed steps (with one-click scroll-to-top).
 - **Single-Row Active Task Switcher**: Custom Antigravity-style popover menu grouped by *Active Session* and *Other In-Progress*, sorted by session activity → priority (`P0`–`P3`) → recency.
 - **Ordered Execution Stages (`implement.md`)**: Parses stage headings (`##`), sub-groups (`###` / bold labels), checklist items (`- [x]` / `- [ ]`), commit hashes, and execution-order notes. Completed stages auto-collapse; the current stage auto-expands with sticky stage/subgroup headers and 2-line progressive disclosure (click any step to expand full notes).
 - **Ordered Parent → Children Pipeline**: Preserves the exact `children` / `subtasks` order across active and archived tasks, rolls child activity up to parent freshness, and lets you jump seamlessly between parent and child tasks.
