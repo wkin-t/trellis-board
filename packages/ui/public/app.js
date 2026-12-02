@@ -12,6 +12,7 @@
     staleDays: 7,
     taskSearch: '',
     focusedTaskDir: '',
+    focusMenuOpen: false,
     freezeHeader: true,
     toggledStages: new Map(),  // `${taskDir}:${stageIndex}` -> boolean
     showCompletedChildren: false,
@@ -77,6 +78,19 @@
   // -------------------------------------------------------------------------
   // Utilities
   // -------------------------------------------------------------------------
+  const ICONS = {
+    check: '<svg class="svg-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke-opacity="0.35"/><path d="M5.5 8.2 7.2 10 10.7 6.2"/></svg>',
+    current: '<svg class="svg-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke-opacity="0.35"/><circle cx="8" cy="8" r="2.6" fill="currentColor" stroke="none"/></svg>',
+    pending: '<svg class="svg-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke-opacity="0.45"/></svg>',
+    partial: '<svg class="svg-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke-opacity="0.45"/><path d="M8 2.5A5.5 5.5 0 0 1 8 13.5Z" fill="currentColor" stroke="none" opacity="0.65"/></svg>',
+    chevDown: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>',
+    chevRight: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 4.5 9.8 8l-3.6 3.5"/></svg>',
+    chevLeft: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 4.5 6.2 8l3.6 3.5"/></svg>',
+    pin: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 4 2.3 2v1H4v-1l2.3-2-.8-4ZM8 9.5V14"/></svg>',
+    arrowUp: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7"/></svg>',
+    doc: '<svg class="svg-ic svg-ic-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5h5l2.5 2.5v8.5h-7.5zM9.5 2.5V5H12"/></svg>',
+  };
+
   function esc(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;')
@@ -392,9 +406,9 @@
       const isOpen = state.toggledStages.has(toggleKey) ? state.toggledStages.get(toggleKey) : defaultOpen;
 
       const icon =
-        st.status === 'done' ? '✓' :
-        st.status === 'current' ? '▶' :
-        st.status === 'in_progress' ? '◐' : '○';
+        st.status === 'done' ? ICONS.check :
+        st.status === 'current' ? ICONS.current :
+        st.status === 'in_progress' ? ICONS.partial : ICONS.pending;
       const iconCls =
         st.status === 'done' ? 'st-done' :
         st.status === 'current' ? 'st-current' :
@@ -415,11 +429,11 @@
             : '';
           const itemsHtml = sg.items.map((it) => {
             const rowCls = it.done ? 'is-done' : it.isNext ? 'is-next' : '';
-            const prefix = it.done ? '✓' : it.isNext ? '▶' : '☐';
+            const checkIcon = it.done ? ICONS.check : it.isNext ? ICONS.current : ICONS.pending;
             const notesHtml = (it.notes || []).map((n) => `<div class="step-subnote">${renderInlineMd(n)}</div>`).join('');
             return `
               <div class="step-row ${rowCls}" title="${esc(it.fullText || it.text)}">
-                <span class="step-num">${prefix} ${it.order}.</span>
+                <span class="step-check">${checkIcon}<span class="step-num">${it.order}.</span></span>
                 <div class="step-content">
                   <div class="step-text">${renderInlineMd(it.text)}</div>
                   ${notesHtml}
@@ -437,7 +451,7 @@
             <span class="stage-icon ${iconCls}">${icon}</span>
             <span class="stage-title" title="${esc(st.title)}">${st.index}. ${esc(st.title)}</span>
             ${commitsHtml}
-            <span class="stage-meta">${st.done}/${st.total} ${isOpen ? '▾' : '▸'}</span>
+            <span class="stage-meta">${st.done}/${st.total} ${isOpen ? ICONS.chevDown : ICONS.chevRight}</span>
           </button>
           ${bodyHtml}
         </div>
@@ -475,7 +489,7 @@
     const rowsHtml = shown.length > 0
       ? shown.map((c) => {
           const isDone = c.archived || c.status === 'completed' || c.status === 'done';
-          const icon = isDone ? '✓' : c.phase === 'implement' || c.phase === 'review' ? '▶' : '○';
+          const icon = isDone ? ICONS.check : c.phase === 'implement' || c.phase === 'review' ? ICONS.current : ICONS.pending;
           const iconCls = isDone ? 'st-done' : c.phase === 'implement' || c.phase === 'review' ? 'st-current' : 'st-pending';
           const progTag = c.progress ? `<span class="pill pill-mono">${c.progress.done}/${c.progress.total}</span>` : '';
           const stageTag = c.currentStageTitle ? `<span class="pill" title="当前阶段">${esc(c.currentStageTitle.slice(0, 18))}</span>` : '';
@@ -557,14 +571,14 @@
     el.innerHTML = `
       <div class="frozen-top">
         <span class="frozen-title" title="${esc(focused.dirName)} · ${esc(focused.title)}">${esc(focused.title)}</span>
-        <span class="frozen-stat">${esc(statText)}</span>
+        <span class="frozen-stat"><strong>${pct}%</strong> · ${esc(statText.replace(/\s*\(\d+%\)$/, ''))}</span>
         <div class="frozen-actions">
-          <button type="button" class="mini-btn ${state.freezeHeader ? 'mini-btn-accent' : ''}" data-toggle-freeze="1" title="${state.freezeHeader ? '当前已冻结在顶部，点击取消冻结' : '点击冻结在顶部'}">${state.freezeHeader ? '📌 已冻结' : '冻结总览'}</button>
-          <button type="button" class="mini-btn" data-scroll-top="1" title="回到顶部">↑</button>
+          <button type="button" class="ghost-btn ${state.freezeHeader ? 'is-active' : ''}" data-toggle-freeze="1" title="${state.freezeHeader ? '当前已冻结，点击取消冻结' : '点击冻结总进度在顶部'}">${ICONS.pin}<span>${state.freezeHeader ? '已冻结' : '冻结'}</span></button>
+          <button type="button" class="ghost-btn" data-scroll-top="1" title="回到顶部">${ICONS.arrowUp}</button>
         </div>
       </div>
       <div class="progress-track"><div class="progress-fill ${pct >= 100 ? 'is-complete' : ''}" style="width:${pct}%"></div></div>
-      <div class="frozen-stage-tag">${subLine}</div>
+      <div class="frozen-subrow">${subLine}</div>
       ${orderLine}
     `;
 
@@ -608,16 +622,10 @@
     renderFrozenSummary(focused);
     el.classList.remove('hidden');
 
-    const formatOptionLabel = (c) => {
-      const roleTag = c.orderedChildren && c.orderedChildren.length > 0 ? '[父] ' : c.parent ? '[子] ' : '';
-      // Prefer subtask progress for parent tasks with children; otherwise executionPlan
-      const progTag = c.subtaskProgress && c.subtaskProgress.total > 0
-        ? ` · ${c.subtaskProgress.done}/${c.subtaskProgress.total} 子任务`
-        : c.executionPlan
-          ? ` · ${c.executionPlan.done}/${c.executionPlan.total}`
-          : '';
-      const timeTag = ` · ${formatRelativeTime(c.lastActivityMs)}`;
-      return `[${c.priority}] ${roleTag}${c.title}${progTag}${timeTag}`;
+    const formatProgTag = (c) => {
+      if (c.subtaskProgress && c.subtaskProgress.total > 0) return `${c.subtaskProgress.done}/${c.subtaskProgress.total} 子项`;
+      if (c.executionPlan) return `${c.executionPlan.done}/${c.executionPlan.total}`;
+      return '';
     };
 
     const listForSelect = candidates.some((c) => c.dirName === focused.dirName)
@@ -627,26 +635,43 @@
     const sessionGroup = listForSelect.filter((c) => c.activeSessions && c.activeSessions.length > 0);
     const otherGroup = listForSelect.filter((c) => !c.activeSessions || c.activeSessions.length === 0);
 
-    const renderOpt = (c) => `<option value="${esc(c.dirName)}" ${c.dirName === focused.dirName ? 'selected' : ''}>${esc(formatOptionLabel(c))}</option>`;
-    let selectBody = '';
+    const renderPickerOption = (c) => {
+      const selected = c.dirName === focused.dirName;
+      const roleTag = c.orderedChildren && c.orderedChildren.length > 0 ? '父任务' : c.parent ? '子任务' : c.priority;
+      const prog = formatProgTag(c);
+      return `
+        <button type="button" class="picker-option ${selected ? 'is-selected' : ''}" data-pick-focus="${esc(c.dirName)}" role="option" aria-selected="${selected ? 'true' : 'false'}">
+          <span class="group-dot ${c.activeSessions?.length ? 'dot-active' : 'dot-fresh'}"></span>
+          <span class="picker-opt-main">
+            <span class="picker-opt-title">${esc(c.title)}</span>
+            <span class="picker-opt-sub"><span>${esc(roleTag)}</span><span>${esc(c.dirName)}</span><span>${esc(formatRelativeTime(c.lastActivityMs))}</span></span>
+          </span>
+          ${prog ? `<span class="picker-opt-prog">${esc(prog)}</span>` : ''}
+        </button>
+      `;
+    };
+
+    let menuBody = '';
     if (sessionGroup.length > 0 && otherGroup.length > 0) {
-      selectBody = `
-        <optgroup label="● 当前会话活跃 (${sessionGroup.length})">${sessionGroup.map(renderOpt).join('')}</optgroup>
-        <optgroup label="▶ 其他进行中 (${otherGroup.length})">${otherGroup.map(renderOpt).join('')}</optgroup>
+      menuBody = `
+        <div class="picker-group-label">当前会话活跃 (${sessionGroup.length})</div>
+        ${sessionGroup.map(renderPickerOption).join('')}
+        <div class="picker-group-label">其他进行中 (${otherGroup.length})</div>
+        ${otherGroup.map(renderPickerOption).join('')}
       `;
     } else {
-      selectBody = listForSelect.map(renderOpt).join('');
+      menuBody = listForSelect.map(renderPickerOption).join('');
     }
 
     const curIdx = listForSelect.findIndex((c) => c.dirName === focused.dirName);
     const prevDir = curIdx > 0 ? listForSelect[curIdx - 1].dirName : '';
     const nextDir = curIdx >= 0 && curIdx < listForSelect.length - 1 ? listForSelect[curIdx + 1].dirName : '';
+    const curProg = formatProgTag(focused);
 
     const docButtons = (focused.files || []).slice(0, 6).map((f) =>
-      `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}">${esc(f.relPath)}</button>`
+      `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}">${ICONS.doc}<span>${esc(f.relPath)}</span></button>`
     ).join('');
 
-    // If focused task is a child task, show parent breadcrumb + quick jump back to parent's ordered list
     let parentBarHtml = '';
     if (focused.parent) {
       const parentTask = proj.tasks.find((t) => t.dirName === focused.parent);
@@ -656,7 +681,7 @@
       parentBarHtml = `
         <div class="focus-parent-bar">
           <span>所属父任务：<strong>${esc(focused.parentTitle || focused.parent)}</strong>（${esc(orderInfo)}）</span>
-          ${parentTask ? `<button type="button" class="mini-btn mini-btn-accent" data-focus-task="${esc(parentTask.dirName)}">查看父任务与全部子任务顺序</button>` : ''}
+          ${parentTask ? `<button type="button" class="ghost-btn" data-focus-task="${esc(parentTask.dirName)}">查看父任务顺序</button>` : ''}
         </div>
       `;
     }
@@ -674,13 +699,21 @@
 
     el.innerHTML = `
       ${reloadNotice}
-      <div class="focus-switcher">
+      <div class="focus-bar">
         <span class="focus-label">正在推进 (${listForSelect.length})</span>
-        <select class="focus-select" data-focus-select aria-label="切换正在推进的任务">${selectBody}</select>
+        <div class="picker-wrap">
+          <button type="button" class="picker-trigger" data-toggle-focus-menu="1" aria-haspopup="listbox" aria-expanded="${state.focusMenuOpen ? 'true' : 'false'}">
+            <span class="group-dot ${focused.activeSessions?.length ? 'dot-active' : 'dot-fresh'}"></span>
+            <span class="picker-trigger-text">${esc(focused.title)}</span>
+            ${curProg ? `<span class="picker-trigger-meta">${esc(curProg)}</span>` : ''}
+            ${ICONS.chevDown}
+          </button>
+          ${state.focusMenuOpen ? `<div class="picker-menu" role="listbox">${menuBody}</div>` : ''}
+        </div>
         ${listForSelect.length > 1 ? `
           <div class="focus-nav-group">
-            <button type="button" class="focus-nav-btn" data-focus-task="${esc(prevDir)}" ${prevDir ? '' : 'disabled'} title="上一个进行中任务">‹</button>
-            <button type="button" class="focus-nav-btn" data-focus-task="${esc(nextDir)}" ${nextDir ? '' : 'disabled'} title="下一个进行中任务">›</button>
+            <button type="button" class="focus-nav-btn" data-focus-task="${esc(prevDir)}" ${prevDir ? '' : 'disabled'} title="上一个进行中任务">${ICONS.chevLeft}</button>
+            <button type="button" class="focus-nav-btn" data-focus-task="${esc(nextDir)}" ${nextDir ? '' : 'disabled'} title="下一个进行中任务">${ICONS.chevRight}</button>
           </div>
         ` : ''}
       </div>
@@ -782,7 +815,7 @@
       : '';
 
     const docButtons = (task.files || []).slice(0, 8).map((f) =>
-      `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}" title="在 Antigravity 编辑器打开 ${esc(f.repoRelPath)}">${esc(f.relPath)}</button>`
+      `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}" title="在 Antigravity 编辑器打开 ${esc(f.repoRelPath)}">${ICONS.doc}<span>${esc(f.relPath)}</span></button>`
     ).join('');
 
     const metaBits = [
@@ -928,9 +961,9 @@
       const fileChips = state.showAllDirtyFiles
         ? (dirty.files || []).slice(0, 40).map((f) => {
             if (f.uri) {
-              return `<button type="button" class="dirty-chip" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.path)}" title="点击打开 ${esc(f.path)}"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></button>`;
+              return `<button type="button" class="dirty-chip" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.path)}" title="点击打开 ${esc(f.path)}"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span class="dirty-path">${esc(f.path)}</span></button>`;
             }
-            return `<span class="dirty-chip"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></span>`;
+            return `<span class="dirty-chip"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span class="dirty-path">${esc(f.path)}</span></span>`;
           }).join('')
         : '';
 
@@ -1090,8 +1123,8 @@
         html += `
           <div class="group-block">
             <button type="button" class="shelf-toggle" data-toggle-stale-shelf="1" aria-expanded="${staleExpanded ? 'true' : 'false'}">
-              <span><span class="group-dot dot-stale" style="display:inline-block;margin-right:6px"></span>疑似过时 / 久未更新任务 (${staleItems.length}) · 不遮挡当前进度</span>
-              <span>${staleExpanded ? '收起 ▾' : '点击展开检查 ▸'}</span>
+              <span class="shelf-left"><span class="group-dot dot-stale"></span><span>疑似过时 / 久未更新 (${staleItems.length})</span></span>
+              <span class="shelf-left">${staleExpanded ? `<span>收起</span>${ICONS.chevDown}` : `<span>展开检查</span>${ICONS.chevRight}`}</span>
             </button>
             ${staleExpanded ? staleItems.map(renderTaskCard).join('') : ''}
           </div>
@@ -1105,8 +1138,8 @@
       html += `
         <div class="group-block">
           <button type="button" class="shelf-toggle" data-toggle-completed-shelf="1" aria-expanded="${shelfOpen ? 'true' : 'false'}">
-            <span><span class="group-dot dot-done" style="display:inline-block;margin-right:6px"></span>已完成但尚未归档 (${completedUnarchived.length})</span>
-            <span>${shelfOpen ? '收起 ▾' : '点击展开 ▸'}</span>
+            <span class="shelf-left"><span class="group-dot dot-done"></span><span>已完成待归档 (${completedUnarchived.length})</span></span>
+            <span class="shelf-left">${shelfOpen ? `<span>收起</span>${ICONS.chevDown}` : `<span>展开</span>${ICONS.chevRight}`}</span>
           </button>
           ${shelfOpen ? completedUnarchived.map(renderTaskCard).join('') : ''}
         </div>
@@ -1705,6 +1738,25 @@
 
     // Delegated click & change handlers
     document.addEventListener('click', (e) => {
+      if (e.target.closest('[data-toggle-focus-menu]')) {
+        state.focusMenuOpen = !state.focusMenuOpen;
+        renderActiveFocusCard();
+        return;
+      }
+
+      const pickFocus = e.target.closest('[data-pick-focus]');
+      if (pickFocus) {
+        state.focusedTaskDir = pickFocus.getAttribute('data-pick-focus');
+        state.focusMenuOpen = false;
+        renderTasksTab();
+        return;
+      }
+
+      if (state.focusMenuOpen && !e.target.closest('.picker-wrap')) {
+        state.focusMenuOpen = false;
+        renderActiveFocusCard();
+      }
+
       const openBtn = e.target.closest('[data-open-uri]');
       if (openBtn) {
         openFileInHost(openBtn.getAttribute('data-open-uri'), openBtn.getAttribute('data-open-name'));
@@ -1855,6 +1907,13 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) fetchState();
       else schedulePoll();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.focusMenuOpen) {
+        state.focusMenuOpen = false;
+        renderActiveFocusCard();
+      }
     });
 
     window.addEventListener('resize', () => syncStickyOffsets());
