@@ -144,6 +144,18 @@
     return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
   }
 
+  function formatDurationSince(iso) {
+    if (!iso) return '';
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return '';
+    const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ${sec % 60}s`;
+    const hr = Math.floor(min / 60);
+    return `${hr}h ${min % 60}m`;
+  }
+
   function formatPhaseLabel(phase) {
     switch (phase) {
       case 'plan': return 'Plan';
@@ -240,6 +252,7 @@
     if (proj?.found) {
       const s = proj.summary;
       parts.push(`${s.totalActive} 个活跃任务`);
+      if (s.dirtyFileCount > 0) parts.push(`正在改动 ${s.dirtyFileCount} 个文件`);
       if (s.staleCount > 0) parts.push(`${s.staleCount} 个严重过时`);
       if (s.agingCount > 0) parts.push(`${s.agingCount} 个待跟进`);
       if (proj.developer) parts.push(`开发者 ${proj.developer}`);
@@ -248,7 +261,7 @@
     }
     parts.push(`${ch.total} 个频道`);
     if (ch.activeWorkerTotal > 0) {
-      parts.push(`${ch.midTurnWorkerTotal}/${ch.activeWorkerTotal} Worker 运行中`);
+      parts.push(`${ch.midTurnWorkerTotal}/${ch.activeWorkerTotal} Worker 执行中`);
     }
     $('header-meta').textContent = parts.join(' · ');
 
@@ -351,11 +364,45 @@
       badges.push(`<span class="pill pill-mono">${esc(task.archiveMonth)}</span>`);
     }
 
+    if (task.dirtyRelatedFiles && task.dirtyRelatedFiles.length > 0 && !task.archived) {
+      badges.push(`<span class="pill pill-ok" title="当前工作区正在修改该任务关联文件">正在编辑 ${task.dirtyRelatedFiles.length} 文件</span>`);
+    }
     if (task.gitDrift?.commitsSinceLastActivity >= 5 && !task.archived) {
       badges.push(`<span class="pill ${task.gitDrift.commitsSinceLastActivity >= 20 ? 'pill-danger' : 'pill-warn'}">落后 +${task.gitDrift.commitsSinceLastActivity} commits</span>`);
     }
     badges.push(`<span class="pill">${esc(task.priority)}</span>`);
     badges.push(`<span class="pill">${esc(formatPhaseLabel(task.phase))}</span>`);
+
+    // Task checklist / subtask progress bar
+    let progressHtml = '';
+    if (task.progress && task.progress.total > 0) {
+      const pct = task.progress.percent ?? 0;
+      const nextHtml = (task.progress.nextItems || []).slice(0, 2).map((item) =>
+        `<div class="next-item" title="${esc(item.file)}: ${esc(item.text)}">${esc(item.text)}</div>`
+      ).join('');
+      progressHtml += `
+        <div class="progress-block">
+          <div class="progress-head">
+            <span>清单进度 ${task.progress.done} / ${task.progress.total}</span>
+            <span>${pct}%</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill ${pct >= 100 ? 'is-complete' : ''}" style="width:${pct}%"></div></div>
+          ${nextHtml ? `<div class="next-items">${nextHtml}</div>` : ''}
+        </div>
+      `;
+    }
+    if (task.subtaskProgress && task.subtaskProgress.total > 0) {
+      const spct = task.subtaskProgress.percent ?? 0;
+      progressHtml += `
+        <div class="progress-block">
+          <div class="progress-head">
+            <span>子任务进度 ${task.subtaskProgress.done} / ${task.subtaskProgress.total}</span>
+            <span>${spct}%</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill ${spct >= 100 ? 'is-complete' : ''}" style="width:${spct}%"></div></div>
+        </div>
+      `;
+    }
 
     const reasonsHtml = task.staleReasons && task.staleReasons.length > 0
       ? `<div class="stale-reasons">${task.staleReasons.map((r) => `<div class="stale-reason-item">${esc(r)}</div>`).join('')}</div>`
@@ -380,6 +427,22 @@
       }
       if (task.notes) {
         blocks.push(`<div><div class="detail-label">备注 Notes</div><div>${esc(task.notes)}</div></div>`);
+      }
+      if (task.progress?.byFile?.length > 0) {
+        blocks.push(
+          `<div><div class="detail-label">各文档清单进度</div><div class="doc-pills">${task.progress.byFile
+            .map((bf) => `<span class="pill pill-mono">${esc(bf.file)}: ${bf.done}/${bf.total}</span>`)
+            .join('')}</div></div>`
+        );
+      }
+      if (task.dirtyRelatedFiles?.length > 0) {
+        blocks.push(
+          `<div><div class="detail-label">此刻正在编辑的关联文件</div><div class="live-files-wrap">${task.dirtyRelatedFiles
+            .map((f) => f.uri
+              ? `<button type="button" class="dirty-chip" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.path)}"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></button>`
+              : `<span class="dirty-chip"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></span>`)
+            .join('')}</div></div>`
+        );
       }
       if (task.gitDrift?.relatedFilesChanged?.length > 0) {
         blocks.push(
@@ -416,6 +479,7 @@
           </div>
           <div class="task-badges">${badges.join('')}</div>
         </div>
+        ${progressHtml}
         ${reasonsHtml}
         ${docButtons ? `<div class="doc-pills">${docButtons}</div>` : ''}
         <div class="task-actions">
@@ -431,7 +495,75 @@
     `;
   }
 
+  function renderLiveNowCard() {
+    const el = $('live-now-card');
+    const proj = state.data?.project;
+    const runningWorkers = state.data?.channels?.runningWorkers || [];
+    const dirty = proj?.found ? proj.git?.workingTree : null;
+    const hasDirty = Boolean(dirty && dirty.total > 0);
+    const hasRunning = runningWorkers.length > 0;
+
+    if (!hasRunning && !hasDirty) {
+      el.classList.add('hidden');
+      return;
+    }
+
+    el.classList.remove('hidden');
+    const parts = [];
+
+    if (hasRunning) {
+      parts.push(`
+        <div class="live-now-head">
+          <span class="live-now-title"><span class="live-dot" aria-hidden="true"></span>正在执行的 Agent Worker (${runningWorkers.length})</span>
+        </div>
+        <div class="live-now-list">
+          ${runningWorkers.map((w) => `
+            <button type="button" class="live-worker-item" data-jump-channel="${esc(w.channelId)}" title="切换到该频道的 Workers 视图">
+              <div class="live-worker-top">
+                <strong>${esc(w.workerId)}</strong>
+                ${w.provider ? `<span class="pill pill-mono">${esc(w.provider)}</span>` : ''}
+                <span class="pill">${esc(w.channelTitle)}</span>
+                ${w.activeTurnStartedAt ? `<span class="muted-text" style="margin-left:auto">已运行 ${esc(formatDurationSince(w.activeTurnStartedAt))}</span>` : ''}
+              </div>
+              <div class="worker-activity">${esc(w.currentActivity || '执行中…')}</div>
+            </button>
+          `).join('')}
+        </div>
+      `);
+    }
+
+    if (hasDirty) {
+      const counts = [
+        dirty.modified ? `${dirty.modified} 修改` : '',
+        dirty.added ? `${dirty.added} 新增` : '',
+        dirty.untracked ? `${dirty.untracked} 新文件` : '',
+        dirty.deleted ? `${dirty.deleted} 删除` : '',
+      ].filter(Boolean).join(' · ');
+
+      const fileChips = (dirty.files || []).slice(0, 10).map((f) => {
+        if (f.uri) {
+          return `<button type="button" class="dirty-chip" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.path)}" title="点击打开 ${esc(f.path)}"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></button>`;
+        }
+        return `<span class="dirty-chip"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></span>`;
+      }).join('');
+
+      parts.push(`
+        <div class="live-now-head">
+          <span class="live-now-title"><span class="live-dot" aria-hidden="true"></span>工作区正在改动 ${dirty.total} 个文件</span>
+          <span class="muted-text">${esc(counts)}</span>
+        </div>
+        <div class="live-files-wrap">
+          ${fileChips}
+          ${dirty.total > 10 ? `<span class="muted-text">还有 ${dirty.total - 10} 个文件未展开</span>` : ''}
+        </div>
+      `);
+    }
+
+    el.innerHTML = parts.join('');
+  }
+
   function renderTasksTab() {
+    renderLiveNowCard();
     const proj = state.data?.project;
     const banner = $('stale-banner');
     const danglingEl = $('dangling-banner');
@@ -737,17 +869,32 @@
         ? w.lifecycle
         : w.activity === 'mid-turn' ? 'working (mid-turn)' : 'idle (waiting)';
 
+      const isWorking = !w.terminal && w.activity === 'mid-turn';
+      const elapsed = isWorking && w.activeTurnStartedAt ? formatDurationSince(w.activeTurnStartedAt) : '';
+      const stepsHtml = (w.recentSteps && w.recentSteps.length > 0)
+        ? `<div class="worker-steps">${w.recentSteps.map((st) => `
+            <div class="worker-step-row ${st.failed ? 'is-failed' : ''}">
+              <span>#${st.seq}</span>
+              <span class="worker-step-text" title="${esc(st.label)}">${esc(st.label)}</span>
+              <span class="msg-time">${esc(formatClock(st.ts))}</span>
+            </div>
+          `).join('')}</div>`
+        : '';
+
       return `
         <div class="worker-row">
           <div class="worker-top">
             <span class="worker-dot ${dotClass}"></span>
             <span class="worker-name ${w.terminal ? 'struck' : ''}">${esc(w.workerId)}</span>
-            <span class="pill">${esc(statusText)}</span>
+            <span class="pill ${isWorking ? 'pill-ok' : ''}">${esc(statusText)}${elapsed ? ` · ${esc(elapsed)}` : ''}</span>
             ${w.provider ? `<span class="pill pill-mono">${esc(w.provider)}</span>` : ''}
             ${w.agent ? `<span class="pill pill-mono">${esc(w.agent)}</span>` : ''}
             ${w.pendingMessageCount > 0 ? `<span class="pill pill-warn">${w.pendingMessageCount} 待读</span>` : ''}
             <button type="button" class="mini-btn" style="margin-left:auto" data-filter-actor="${esc(w.workerId)}">看消息</button>
           </div>
+          ${w.activeInputPreview && isWorking ? `<div class="worker-input" title="${esc(w.activeInputPreview)}">正在处理：${esc(w.activeInputPreview)}</div>` : ''}
+          ${isWorking && w.currentActivity ? `<div class="worker-activity" title="${esc(w.currentActivity)}">${esc(w.currentActivity)}</div>` : ''}
+          ${!isWorking && w.lastStepSummary ? `<div class="muted-text" title="${esc(w.lastStepSummary)}">最近一步：${esc(w.lastStepSummary)}</div>` : ''}
           <div class="worker-meta">
             <span>Turns: ${w.turnCount}</span>
             <span>发言: ${w.messageCount}</span>
@@ -755,6 +902,7 @@
             <span>最近活动: ${esc(formatRelativeTime(w.updatedAt))}</span>
             ${w.reason ? `<span>原因: ${esc(w.reason)}</span>` : ''}
           </div>
+          ${stepsHtml}
           ${w.error ? `<div class="worker-error">${esc(w.error)}</div>` : ''}
         </div>
       `;
@@ -1178,6 +1326,16 @@
         if (state.expandedThreads.has(id)) state.expandedThreads.delete(id);
         else state.expandedThreads.add(id);
         renderGraphTab();
+        return;
+      }
+
+      const jumpCh = e.target.closest('[data-jump-channel]');
+      if (jumpCh) {
+        state.selectedChannelId = jumpCh.getAttribute('data-jump-channel');
+        state.boardActor = null;
+        state.etag = '';
+        switchTab('workers');
+        fetchState({ force: true });
         return;
       }
 

@@ -14,6 +14,7 @@ export {
   evaluateTaskFreshness,
   inferTaskPhase,
   parseDateMs,
+  parseMarkdownChecklist,
   scanTrellisWorkspace,
 } from './tasks.mjs';
 
@@ -21,6 +22,7 @@ export {
   GLOBAL_PROJECT_KEY,
   buildInteractionGraph,
   deriveProjectKey,
+  formatProgressDetail,
   getChannelRoot,
   getTrellisChannelDetail,
   listTrellisChannels,

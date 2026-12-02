@@ -2,7 +2,8 @@
  * Read-only Trellis Channel scanner & state reducers:
  *  - Discovers channels under `~/.trellis/channels/` (or `TRELLIS_CHANNEL_ROOT`)
  *  - Matches channels to the current workspace project bucket (`projectKey(cwd)`)
- *  - Parses `events.jsonl` and reduces metadata, worker registry, forum threads, and mention/target graph
+ *  - Parses `events.jsonl` and reduces metadata, worker registry (including live
+ *    in-turn progress from Claude/Codex adapters), forum threads, and interaction graph
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,7 +14,6 @@ export const GLOBAL_PROJECT_KEY = '_global';
 const LEGACY_PROJECT_KEY = '_legacy';
 const TERMINAL_LIFECYCLES = new Set(['done', 'error', 'killed', 'crashed']);
 
-// Per-file parse cache keyed by path + mtime + size so repeated polls do zero re-parsing.
 const eventsCache = new Map();
 
 export function getChannelRoot(overrideRoot) {
@@ -25,9 +25,6 @@ export function getChannelRoot(overrideRoot) {
   return join(homedir(), '.trellis', 'channels');
 }
 
-/**
- * Matches `@mindfoldhq/trellis-core/channel` `projectKey(cwd)` convention.
- */
 export function deriveProjectKey(cwd) {
   if (!cwd || typeof cwd !== 'string') return null;
   const abs = resolve(cwd);
@@ -84,9 +81,86 @@ function normalizeTargets(to) {
   return [];
 }
 
+function compactText(str, maxLen = 140) {
+  if (typeof str !== 'string') return '';
+  const single = str.replace(/\s+/g, ' ').trim();
+  if (single.length <= maxLen) return single;
+  return `${single.slice(0, maxLen - 1)}…`;
+}
+
 /**
- * Reduce channel-level metadata from durable events.
+ * Format a Claude/Codex `progress` event's `detail` object into a concise human-readable activity line.
  */
+export function formatProgressDetail(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+
+  const kind = typeof detail.kind === 'string' ? detail.kind : '';
+  const statusTag = typeof detail.status === 'string' && detail.status ? ` [${detail.status}]` : '';
+
+  if (kind === 'mcp' && (detail.server || detail.tool_name || detail.tool)) {
+    const label = detail.server && detail.tool_name
+      ? `MCP ${detail.server}/${detail.tool_name}`
+      : `MCP ${detail.tool || detail.server || detail.tool_name}`;
+    const summary = compactText(detail.input_summary || detail.message || '', 110);
+    return {
+      kind: 'tool',
+      label: summary ? `${label}: ${summary}${statusTag}` : `${label}${statusTag}`,
+      failed: detail.status === 'failed',
+      streamId: null,
+    };
+  }
+
+  if (typeof detail.tool === 'string' && detail.tool.trim()) {
+    const summary = compactText(detail.input_summary || detail.command || detail.path || detail.message || '', 110);
+    return {
+      kind: 'tool',
+      label: summary ? `${detail.tool}: ${summary}${statusTag}` : `${detail.tool}${statusTag}`,
+      failed: detail.status === 'failed',
+      streamId: null,
+    };
+  }
+
+  if (kind === 'image_view' && typeof detail.path === 'string') {
+    return {
+      kind: 'tool',
+      label: `查看图片: ${compactText(detail.path, 110)}`,
+      failed: false,
+      streamId: null,
+    };
+  }
+
+  if (kind === 'warning') {
+    const msg = compactText(detail.message || detail.text || 'warning', 120);
+    return {
+      kind: 'warning',
+      label: `警告: ${msg}`,
+      failed: false,
+      streamId: null,
+    };
+  }
+
+  if (typeof detail.text_delta === 'string' && detail.text_delta.trim()) {
+    return {
+      kind: kind || 'commentary',
+      label: compactText(detail.text_delta, 140),
+      delta: detail.text_delta,
+      failed: false,
+      streamId: typeof detail.stream_id === 'string' ? detail.stream_id : null,
+    };
+  }
+
+  if (typeof detail.message === 'string' && detail.message.trim()) {
+    return {
+      kind: kind || 'status',
+      label: compactText(detail.message, 140),
+      failed: detail.status === 'failed',
+      streamId: null,
+    };
+  }
+
+  return null;
+}
+
 export function reduceChannelMetadata(events, fallbackName = '') {
   const meta = {
     name: fallbackName,
@@ -134,11 +208,12 @@ export function reduceChannelMetadata(events, fallbackName = '') {
 }
 
 /**
- * Project durable channel events into worker lifecycle & turn activity states.
+ * Project durable channel events into worker lifecycle, turn activity, and live progress steps.
  */
 export function reduceWorkers(events) {
   const map = new Map();
   const messageEvents = [];
+  const messageBySeq = new Map();
 
   function ensureWorker(workerId, ev) {
     if (!map.has(workerId)) {
@@ -151,6 +226,14 @@ export function reduceWorkers(events) {
         activity: 'idle',
         activeTurnId: null,
         activeTurnStartedAt: null,
+        activeInputSeq: null,
+        activeInputPreview: null,
+        currentActivity: null,
+        currentActivityKind: null,
+        currentActivityAt: null,
+        lastStepSummary: null,
+        recentSteps: [],
+        _streamBuf: null,
         inboxPolicy: 'explicitOnly',
         spawnedAt: ev?.ts || null,
         updatedAt: ev?.ts || null,
@@ -186,6 +269,13 @@ export function reduceWorkers(events) {
       w.activity = 'idle';
       w.activeTurnId = null;
       w.activeTurnStartedAt = null;
+      w.activeInputSeq = null;
+      w.activeInputPreview = null;
+      w.currentActivity = null;
+      w.currentActivityKind = null;
+      w.currentActivityAt = null;
+      w.recentSteps = [];
+      w._streamBuf = null;
       w.spawnedAt = ts || w.spawnedAt;
       w.startedBy = typeof ev.by === 'string' ? ev.by : w.startedBy;
       w.idleSince = ts;
@@ -204,8 +294,61 @@ export function reduceWorkers(events) {
       w.activeTurnStartedAt = ts;
       w.idleSince = null;
       w.turnCount += 1;
+      w.currentActivity = '思考中…';
+      w.currentActivityKind = 'thinking';
+      w.currentActivityAt = ts;
+      w.recentSteps = [];
+      w._streamBuf = null;
       if (Number.isFinite(ev.inputSeq)) {
-        w.lastConsumedSeq = Math.max(w.lastConsumedSeq, Number(ev.inputSeq));
+        const inSeq = Number(ev.inputSeq);
+        w.lastConsumedSeq = Math.max(w.lastConsumedSeq, inSeq);
+        w.activeInputSeq = inSeq;
+        const srcMsg = messageBySeq.get(inSeq);
+        w.activeInputPreview = srcMsg ? compactText(srcMsg.text || '', 96) : null;
+      }
+      w.updatedAt = ts || w.updatedAt;
+      w.lastSeq = seq;
+    } else if (ev.kind === 'progress') {
+      const id = String(ev.worker || ev.by || '').trim();
+      if (!id) continue;
+      const w = ensureWorker(id, ev);
+      const parsed = formatProgressDetail(ev.detail);
+      if (parsed) {
+        let label = parsed.label;
+        if (parsed.delta && parsed.streamId) {
+          if (w._streamBuf && w._streamBuf.streamId === parsed.streamId) {
+            w._streamBuf.text = `${w._streamBuf.text}${parsed.delta}`.slice(-400);
+          } else {
+            w._streamBuf = { streamId: parsed.streamId, text: parsed.delta.slice(-400) };
+          }
+          label = compactText(w._streamBuf.text, 140);
+        } else {
+          w._streamBuf = null;
+        }
+
+        w.currentActivity = label;
+        w.currentActivityKind = parsed.kind;
+        w.currentActivityAt = ts;
+        w.lastStepSummary = label;
+
+        const lastStep = w.recentSteps[w.recentSteps.length - 1];
+        if (parsed.streamId && lastStep && lastStep.streamId === parsed.streamId) {
+          lastStep.label = label;
+          lastStep.ts = ts;
+          lastStep.seq = seq;
+        } else {
+          w.recentSteps.push({
+            seq,
+            ts,
+            kind: parsed.kind,
+            label,
+            failed: Boolean(parsed.failed),
+            streamId: parsed.streamId,
+          });
+          if (w.recentSteps.length > 6) {
+            w.recentSteps.shift();
+          }
+        }
       }
       w.updatedAt = ts || w.updatedAt;
       w.lastSeq = seq;
@@ -216,6 +359,10 @@ export function reduceWorkers(events) {
       w.activity = 'idle';
       w.activeTurnId = null;
       w.activeTurnStartedAt = null;
+      w.currentActivity = null;
+      w.currentActivityKind = null;
+      w.currentActivityAt = null;
+      w._streamBuf = null;
       w.idleSince = ts;
       if (Number.isFinite(ev.inputSeq)) {
         w.lastConsumedSeq = Math.max(w.lastConsumedSeq, Number(ev.inputSeq));
@@ -230,6 +377,9 @@ export function reduceWorkers(events) {
         w.activity = 'idle';
         w.activeTurnId = null;
         w.activeTurnStartedAt = null;
+        w.currentActivity = null;
+        w.currentActivityKind = null;
+        w._streamBuf = null;
         w.idleSince = ts;
       }
       w.updatedAt = ts || w.updatedAt;
@@ -241,6 +391,9 @@ export function reduceWorkers(events) {
       w.lifecycle = 'done';
       w.terminal = true;
       w.activity = 'idle';
+      w.currentActivity = null;
+      w.currentActivityKind = null;
+      w._streamBuf = null;
       w.idleSince = null;
       w.exitCode = Number.isFinite(ev.exit_code) ? ev.exit_code : 0;
       w.updatedAt = ts || w.updatedAt;
@@ -252,6 +405,9 @@ export function reduceWorkers(events) {
       w.lifecycle = 'error';
       w.terminal = true;
       w.activity = 'idle';
+      w.currentActivity = null;
+      w.currentActivityKind = null;
+      w._streamBuf = null;
       w.idleSince = null;
       w.error = typeof ev.message === 'string' ? ev.message : 'Unknown error';
       w.exitCode = Number.isFinite(ev.exit_code) ? ev.exit_code : w.exitCode;
@@ -265,6 +421,9 @@ export function reduceWorkers(events) {
       w.lifecycle = ev.reason === 'crash' ? 'crashed' : 'killed';
       w.terminal = true;
       w.activity = 'idle';
+      w.currentActivity = null;
+      w.currentActivityKind = null;
+      w._streamBuf = null;
       w.idleSince = null;
       w.reason = typeof ev.reason === 'string' ? ev.reason : 'killed';
       w.signal = typeof ev.signal === 'string' ? ev.signal : w.signal;
@@ -272,6 +431,7 @@ export function reduceWorkers(events) {
       w.lastSeq = seq;
     } else if (ev.kind === 'message') {
       messageEvents.push(ev);
+      if (seq > 0) messageBySeq.set(seq, ev);
       const sender = String(ev.by || '').trim();
       if (sender && map.has(sender)) {
         map.get(sender).messageCount += 1;
@@ -280,8 +440,9 @@ export function reduceWorkers(events) {
     }
   }
 
-  // Compute pending unread message count per non-terminal worker
   for (const w of map.values()) {
+    delete w._streamBuf;
+    w.recentSteps = w.recentSteps.map(({ seq, ts, kind, label, failed }) => ({ seq, ts, kind, label, failed }));
     if (w.terminal || TERMINAL_LIFECYCLES.has(w.lifecycle)) {
       w.pendingMessageCount = 0;
       continue;
@@ -314,9 +475,6 @@ export function reduceWorkers(events) {
   });
 }
 
-/**
- * Reduce structured Forum threads from `thread` events.
- */
 export function reduceThreads(events) {
   const threads = new Map();
   const aliases = new Map();
@@ -385,9 +543,6 @@ export function reduceThreads(events) {
   return [...threads.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 }
 
-/**
- * Build directed interaction graph (`by -> to`) from channel messages.
- */
 export function buildInteractionGraph(events, workers) {
   const nodes = new Map();
   const edges = new Map();
@@ -448,14 +603,11 @@ export function buildInteractionGraph(events, workers) {
   };
 }
 
-/**
- * List all discovered Trellis channels across project buckets, tagging those matching current workspace.
- */
 export function listTrellisChannels({ workspacePath = null, channelRootOverride = null } = {}) {
   const root = getChannelRoot(channelRootOverride);
   const currentBucket = workspacePath ? deriveProjectKey(workspacePath) : null;
   if (!safeStat(root).isDirectory) {
-    return { root, currentBucket, channels: [] };
+    return { root, currentBucket, channels: [], runningWorkers: [] };
   }
 
   const buckets = [];
@@ -465,6 +617,8 @@ export function listTrellisChannels({ workspacePath = null, channelRootOverride 
   }
 
   const channels = [];
+  const runningWorkers = [];
+
   for (const bucket of buckets) {
     const bucketDir = join(root, bucket);
     for (const chEntry of safeReadDir(bucketDir)) {
@@ -476,7 +630,7 @@ export function listTrellisChannels({ workspacePath = null, channelRootOverride 
       const meta = reduceChannelMetadata(events, chEntry.name);
       const workers = reduceWorkers(events);
       const activeWorkers = workers.filter((w) => !w.terminal).length;
-      const midTurnWorkers = workers.filter((w) => !w.terminal && w.activity === 'mid-turn').length;
+      const midTurn = workers.filter((w) => !w.terminal && w.activity === 'mid-turn');
       const messageCount = events.filter((e) => e.kind === 'message').length;
       const lastEvent = events[events.length - 1] || null;
 
@@ -485,8 +639,24 @@ export function listTrellisChannels({ workspacePath = null, channelRootOverride 
       else if (bucket === GLOBAL_PROJECT_KEY) scope = 'global';
       else if (bucket === LEGACY_PROJECT_KEY) scope = 'legacy';
 
+      const chId = `${bucket}/${chEntry.name}`;
+      for (const w of midTurn) {
+        runningWorkers.push({
+          channelId: chId,
+          channelTitle: meta.title || chEntry.name,
+          matchesWorkspace: scope === 'project',
+          workerId: w.workerId,
+          provider: w.provider,
+          agent: w.agent,
+          activeTurnStartedAt: w.activeTurnStartedAt,
+          activeInputPreview: w.activeInputPreview,
+          currentActivity: w.currentActivity,
+          currentActivityKind: w.currentActivityKind,
+        });
+      }
+
       channels.push({
-        id: `${bucket}/${chEntry.name}`,
+        id: chId,
         bucket,
         name: chEntry.name,
         title: meta.title || chEntry.name,
@@ -502,7 +672,7 @@ export function listTrellisChannels({ workspacePath = null, channelRootOverride 
         messageCount,
         workerCount: workers.length,
         activeWorkers,
-        midTurnWorkers,
+        midTurnWorkers: midTurn.length,
         lastSeq: Number(lastEvent?.seq) || 0,
         lastEventAt: lastEvent?.ts || (mtimeMs ? new Date(mtimeMs).toISOString() : null),
         mtimeMs,
@@ -514,16 +684,14 @@ export function listTrellisChannels({ workspacePath = null, channelRootOverride 
   channels.sort((a, b) => {
     const sr = (scopeRank[a.scope] ?? 9) - (scopeRank[b.scope] ?? 9);
     if (sr !== 0) return sr;
+    if (b.midTurnWorkers !== a.midTurnWorkers) return b.midTurnWorkers - a.midTurnWorkers;
     if (b.activeWorkers !== a.activeWorkers) return b.activeWorkers - a.activeWorkers;
     return b.mtimeMs - a.mtimeMs;
   });
 
-  return { root, currentBucket, channels };
+  return { root, currentBucket, channels, runningWorkers };
 }
 
-/**
- * Load full read-only snapshot for one specific Trellis channel.
- */
 export function getTrellisChannelDetail(bucket, name, { channelRootOverride = null, limit = 300 } = {}) {
   if (!isSafeSegment(bucket) || !isSafeSegment(name)) {
     return null;
@@ -544,13 +712,8 @@ export function getTrellisChannelDetail(bucket, name, { channelRootOverride = nu
   const truncatedCount = Math.max(0, events.length - maxItems);
   const tailEvents = truncatedCount > 0 ? events.slice(-maxItems) : events;
 
-  const formattedEvents = tailEvents.map((ev) => ({
-    seq: Number(ev.seq) || 0,
-    ts: typeof ev.ts === 'string' ? ev.ts : null,
-    kind: String(ev.kind || 'unknown'),
-    by: String(ev.by || 'system'),
-    to: normalizeTargets(ev.to),
-    text: typeof ev.text === 'string'
+  const formattedEvents = tailEvents.map((ev) => {
+    let text = typeof ev.text === 'string'
       ? ev.text
       : typeof ev.message === 'string'
         ? ev.message
@@ -558,16 +721,29 @@ export function getTrellisChannelDetail(bucket, name, { channelRootOverride = nu
           ? ev.description
           : typeof ev.summary === 'string'
             ? ev.summary
-            : '',
-    worker: typeof ev.worker === 'string' ? ev.worker : typeof ev.as === 'string' ? ev.as : null,
-    action: typeof ev.action === 'string' ? ev.action : null,
-    thread: typeof ev.thread === 'string' ? ev.thread : null,
-    outcome: typeof ev.outcome === 'string' ? ev.outcome : null,
-    reason: typeof ev.reason === 'string' ? ev.reason : null,
-    provider: typeof ev.provider === 'string' ? ev.provider : null,
-    agent: typeof ev.agent === 'string' ? ev.agent : null,
-    detail: ev.detail && typeof ev.detail === 'object' ? ev.detail : null,
-  }));
+            : '';
+    if (!text && ev.kind === 'progress' && ev.detail) {
+      const formatted = formatProgressDetail(ev.detail);
+      if (formatted) text = formatted.label;
+    }
+
+    return {
+      seq: Number(ev.seq) || 0,
+      ts: typeof ev.ts === 'string' ? ev.ts : null,
+      kind: String(ev.kind || 'unknown'),
+      by: String(ev.by || 'system'),
+      to: normalizeTargets(ev.to),
+      text,
+      worker: typeof ev.worker === 'string' ? ev.worker : typeof ev.as === 'string' ? ev.as : null,
+      action: typeof ev.action === 'string' ? ev.action : null,
+      thread: typeof ev.thread === 'string' ? ev.thread : null,
+      outcome: typeof ev.outcome === 'string' ? ev.outcome : null,
+      reason: typeof ev.reason === 'string' ? ev.reason : null,
+      provider: typeof ev.provider === 'string' ? ev.provider : null,
+      agent: typeof ev.agent === 'string' ? ev.agent : null,
+      detail: ev.detail && typeof ev.detail === 'object' ? ev.detail : null,
+    };
+  });
 
   return {
     id: `${bucket}/${name}`,

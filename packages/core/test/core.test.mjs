@@ -7,8 +7,10 @@ import {
   buildInteractionGraph,
   deriveProjectKey,
   evaluateTaskFreshness,
+  formatProgressDetail,
   getTrellisChannelDetail,
   listTrellisChannels,
+  parseMarkdownChecklist,
   reduceChannelMetadata,
   reduceThreads,
   reduceWorkers,
@@ -209,4 +211,46 @@ test('listTrellisChannels and getTrellisChannelDetail read from custom channel r
   } finally {
     rmSync(chRoot, { recursive: true, force: true });
   }
+});
+
+test('parseMarkdownChecklist counts real checkboxes and skips fenced code blocks', () => {
+  const md = [
+    '# Plan',
+    '- [x] Setup repo',
+    '- [ ] Write tests',
+    '```markdown',
+    '- [ ] Fake checkbox inside code fence',
+    '```',
+    '* [X] Add docs',
+  ].join('\n');
+
+  const res = parseMarkdownChecklist(md);
+  assert.equal(res.total, 3);
+  assert.equal(res.done, 2);
+  assert.deepEqual(res.pendingTexts, ['Write tests']);
+});
+
+test('reduceWorkers extracts live Claude/Codex progress steps and merges stream deltas', () => {
+  const events = [
+    { seq: 1, ts: '2026-12-02T01:00:00Z', kind: 'spawned', by: 'lead', as: 'coder', provider: 'claude' },
+    { seq: 2, ts: '2026-12-02T01:01:00Z', kind: 'message', by: 'lead', to: ['coder'], text: 'Fix login redirect bug' },
+    { seq: 3, ts: '2026-12-02T01:01:05Z', kind: 'turn_started', by: 'coder', worker: 'coder', inputSeq: 2, turnId: 't1' },
+    { seq: 4, ts: '2026-12-02T01:01:10Z', kind: 'progress', by: 'coder', detail: { tool: 'Read', input_summary: 'src/auth.ts' } },
+    { seq: 5, ts: '2026-12-02T01:01:15Z', kind: 'progress', by: 'coder', detail: { kind: 'mcp', server: 'github', tool_name: 'get_pr', input_summary: '#42' } },
+    { seq: 6, ts: '2026-12-02T01:01:20Z', kind: 'progress', by: 'coder', detail: { kind: 'commentary', stream_id: 's1', text_delta: 'Checking ' } },
+    { seq: 7, ts: '2026-12-02T01:01:21Z', kind: 'progress', by: 'coder', detail: { kind: 'commentary', stream_id: 's1', text_delta: 'callback URL' } },
+  ];
+
+  const workers = reduceWorkers(events);
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].activeInputPreview, 'Fix login redirect bug');
+  assert.equal(workers[0].currentActivity, 'Checking callback URL');
+  assert.equal(workers[0].recentSteps.length, 3);
+  assert.equal(workers[0].recentSteps[0].label, 'Read: src/auth.ts');
+  assert.equal(workers[0].recentSteps[1].label, 'MCP github/get_pr: #42');
+  assert.equal(workers[0].recentSteps[2].label, 'Checking callback URL');
+
+  const formatted = formatProgressDetail({ tool: 'shell', status: 'failed', input_summary: 'npm test' });
+  assert.equal(formatted.failed, true);
+  assert.ok(formatted.label.includes('shell: npm test'));
 });

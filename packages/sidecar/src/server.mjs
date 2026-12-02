@@ -148,6 +148,7 @@ export function buildStatePayload(query = {}, options = {}) {
       total: channelList.channels.length,
       activeWorkerTotal: channelList.channels.reduce((sum, c) => sum + c.activeWorkers, 0),
       midTurnWorkerTotal: channelList.channels.reduce((sum, c) => sum + c.midTurnWorkers, 0),
+      runningWorkers: channelList.runningWorkers || [],
       selectedId: selectedChannel?.id || null,
       list: channelList.channels,
       detail: selectedChannel,

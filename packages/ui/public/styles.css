@@ -257,6 +257,94 @@ code, pre { font-family: var(--tb-mono); }
   font-size: 12px; color: var(--tb-fg-muted); cursor: pointer; user-select: none;
 }
 
+/* Live Now strip (running workers + dirty working tree) */
+.live-now {
+  padding: 11px 13px; border-radius: var(--r-lg);
+  border: 1px solid color-mix(in srgb, var(--tb-ok) 32%, transparent);
+  background: var(--tb-ok-soft);
+  display: flex; flex-direction: column; gap: 9px;
+}
+.live-now-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.live-now-title {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12.5px; font-weight: 600; color: var(--tb-fg);
+}
+.live-now-list { display: flex; flex-direction: column; gap: 6px; }
+.live-worker-item {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 9px; border-radius: var(--r-md);
+  background: var(--tb-card); border: 1px solid var(--tb-line);
+  text-align: left; width: 100%;
+}
+.live-worker-item:hover { border-color: var(--tb-primary); }
+.live-worker-top { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.live-files-wrap { display: flex; flex-wrap: wrap; gap: 5px; }
+.dirty-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: var(--r-sm);
+  border: 1px solid var(--tb-line); background: var(--tb-card);
+  font-family: var(--tb-mono); font-size: 11px; color: var(--tb-fg-2);
+  max-width: 100%;
+}
+.dirty-chip:hover { border-color: var(--tb-primary); color: var(--tb-primary); }
+.dirty-code { font-weight: 700; font-size: 10px; }
+.dirty-code.k-modified { color: var(--tb-warn); }
+.dirty-code.k-added, .dirty-code.k-untracked { color: var(--tb-ok); }
+.dirty-code.k-deleted { color: var(--tb-danger); }
+
+/* Task Progress Bar & Next Items */
+.progress-block { display: flex; flex-direction: column; gap: 5px; }
+.progress-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11.5px; color: var(--tb-fg-muted);
+}
+.progress-track {
+  width: 100%; height: 6px; border-radius: 99px;
+  background: var(--tb-fill); overflow: hidden;
+}
+.progress-fill {
+  height: 100%; border-radius: 99px;
+  background: var(--tb-primary); transition: width 0.25s ease;
+}
+.progress-fill.is-complete { background: var(--tb-ok); }
+.next-items {
+  display: flex; flex-direction: column; gap: 2px;
+  font-size: 11.5px; color: var(--tb-fg-2);
+}
+.next-item {
+  display: flex; align-items: baseline; gap: 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.next-item::before { content: "☐"; color: var(--tb-fg-faint); flex: none; }
+
+/* Worker live shimmer activity (Swarm-inspired) */
+.worker-input {
+  font-size: 11.5px; color: var(--tb-fg-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.worker-activity {
+  display: inline-block; font-family: var(--tb-mono); font-size: 11.5px;
+  color: var(--tb-fg-2);
+  background: linear-gradient(90deg, var(--tb-fg-muted) 0%, var(--tb-fg) 45%, var(--tb-fg-muted) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer 2.4s linear infinite;
+  word-break: break-word;
+}
+@keyframes shimmer { 0% { background-position: 120% 0; } 100% { background-position: -120% 0; } }
+.worker-steps {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 6px 8px; border-radius: var(--r-md);
+  background: var(--tb-bg); border: 1px solid var(--tb-line);
+  font-family: var(--tb-mono); font-size: 11px; color: var(--tb-fg-muted);
+}
+.worker-step-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.worker-step-row.is-failed { color: var(--tb-danger); }
+.worker-step-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Stale Radar Banner */
 .stale-banner {
   padding: 11px 13px; border-radius: var(--r-lg);
@@ -496,5 +584,5 @@ code, pre { font-family: var(--tb-mono); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-dot::after, .skel { animation: none; }
+  .live-dot::after, .skel, .worker-activity { animation: none; -webkit-text-fill-color: currentColor; background: none; }
 }

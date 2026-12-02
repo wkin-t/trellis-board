@@ -1,9 +1,10 @@
 /**
  * Read-only Trellis project scanner:
- *  - .trellis/tasks/* (active tasks + stale/forgotten radar + git drift)
+ *  - .trellis/tasks/* (active tasks + stale/forgotten radar + checklist progress + git drift)
  *  - .trellis/tasks/archive/* (archived task history)
  *  - .trellis/.runtime/sessions/*.json + legacy .current-task (active session bindings)
  *  - .trellis/spec/** and .trellis/workspace/** (specs & developer journals)
+ *  - Read-only git working-tree dirty files (live editing progress)
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -33,11 +34,14 @@ const DOC_PRIORITY = [
   'check.jsonl',
 ];
 
+const CHECKLIST_FILE_ORDER = ['implement.md', 'prd.md', 'design.md', 'handoff-prompt.md'];
 const COMPLETED_STATUSES = new Set(['completed', 'done', 'cancelled', 'canceled', 'archived']);
 
-// Short TTL cache for read-only git inspection so 2s UI polls stay instant.
-const gitCache = new Map();
-const GIT_CACHE_TTL_MS = 15_000;
+// Separate short TTL caches: git log (15s) vs git working-tree status (3s for live edits).
+const gitLogCache = new Map();
+const gitStatusCache = new Map();
+const GIT_LOG_CACHE_TTL_MS = 15_000;
+const GIT_STATUS_CACHE_TTL_MS = 3_000;
 
 export function inferTaskPhase(status) {
   switch (String(status || '').toLowerCase()) {
@@ -73,7 +77,6 @@ export function parseDateMs(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  // Date-only strings like "2026-07-22" parse as UTC midnight; anchor to local noon for day diffs.
   const isoDateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
   if (isoDateOnly) {
     const dt = new Date(Number(isoDateOnly[1]), Number(isoDateOnly[2]) - 1, Number(isoDateOnly[3]), 12, 0, 0);
@@ -81,6 +84,78 @@ export function parseDateMs(value) {
   }
   const parsed = Date.parse(trimmed);
   return Number.isNaN(parsed) ? null : parsed;
+}
+
+/**
+ * Parse Markdown checklist items (`- [x]` / `- [ ]`) while skipping fenced code blocks.
+ */
+export function parseMarkdownChecklist(markdownText) {
+  if (typeof markdownText !== 'string' || !markdownText) {
+    return { done: 0, total: 0, pendingTexts: [] };
+  }
+  let inFence = false;
+  let done = 0;
+  let total = 0;
+  const pendingTexts = [];
+
+  for (const rawLine of markdownText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^\s*[-*+]\s+\[([ xX])\]\s+(.+?)\s*$/.exec(rawLine);
+    if (!match) continue;
+    total += 1;
+    if (match[1].toLowerCase() === 'x') {
+      done += 1;
+    } else if (pendingTexts.length < 6) {
+      pendingTexts.push(match[2].replace(/\s+/g, ' ').slice(0, 140));
+    }
+  }
+
+  return { done, total, pendingTexts };
+}
+
+function collectTaskChecklistProgress(taskDir, files) {
+  const mdFiles = files.filter((f) => !f.relPath.includes('/') && f.name.toLowerCase().endsWith('.md'));
+  mdFiles.sort((a, b) => {
+    const ia = CHECKLIST_FILE_ORDER.indexOf(a.name.toLowerCase());
+    const ib = CHECKLIST_FILE_ORDER.indexOf(b.name.toLowerCase());
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  let total = 0;
+  let done = 0;
+  const byFile = [];
+  const nextItems = [];
+
+  for (const f of mdFiles.slice(0, 8)) {
+    const text = safeReadText(join(taskDir, f.relPath), 256 * 1024);
+    if (!text) continue;
+    const res = parseMarkdownChecklist(text);
+    if (res.total === 0) continue;
+    total += res.total;
+    done += res.done;
+    byFile.push({ file: f.relPath, done: res.done, total: res.total });
+    for (const itemText of res.pendingTexts) {
+      if (nextItems.length < 4) {
+        nextItems.push({ file: f.relPath, text: itemText });
+      }
+    }
+  }
+
+  return {
+    done,
+    total,
+    percent: total > 0 ? Math.round((done / total) * 100) : null,
+    byFile,
+    nextItems,
+  };
 }
 
 function runGitReadOnly(cwd, args, timeoutMs = 1500) {
@@ -91,67 +166,133 @@ function runGitReadOnly(cwd, args, timeoutMs = 1500) {
       timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
-    }).trim();
+    });
   } catch {
     return null;
   }
 }
 
-function inspectGitRepo(repoRoot, nowMs) {
-  const cached = gitCache.get(repoRoot);
-  if (cached && nowMs - cached.at < GIT_CACHE_TTL_MS) {
-    return cached.info;
+function parsePorcelainStatus(raw, repoRoot) {
+  const files = [];
+  let modified = 0;
+  let added = 0;
+  let untracked = 0;
+  let deleted = 0;
+
+  if (typeof raw !== 'string' || !raw) {
+    return { total: 0, modified: 0, added: 0, untracked: 0, deleted: 0, files: [] };
   }
 
-  const isGit = runGitReadOnly(repoRoot, ['rev-parse', '--is-inside-work-tree']) === 'true';
-  if (!isGit) {
-    const info = { isGit: false, branch: null, headShort: null, headDateIso: null, commits: [], localBranches: new Set() };
-    gitCache.set(repoRoot, { at: nowMs, info });
-    return info;
-  }
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.length < 4) continue;
+    const code = line.slice(0, 2);
+    let filePath = line.slice(3).trim();
+    // Handle renames: "old -> new"
+    const arrowIdx = filePath.indexOf(' -> ');
+    if (arrowIdx !== -1) filePath = filePath.slice(arrowIdx + 4).trim();
+    // Strip surrounding quotes if git quoted non-ASCII path
+    if (filePath.startsWith('"') && filePath.endsWith('"')) {
+      filePath = filePath.slice(1, -1);
+    }
+    const cleanPath = filePath.replace(/\\/g, '/');
 
-  const branch = runGitReadOnly(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']) || null;
-  const headLine = runGitReadOnly(repoRoot, ['log', '-1', '--format=%h\t%cI\t%s']) || '';
-  const [headShort, headDateIso, headSubject] = headLine.split('\t');
+    let kind = 'modified';
+    if (code === '??') {
+      kind = 'untracked';
+      untracked += 1;
+    } else if (code.includes('D')) {
+      kind = 'deleted';
+      deleted += 1;
+    } else if (code.includes('A')) {
+      kind = 'added';
+      added += 1;
+    } else {
+      modified += 1;
+    }
 
-  // Read up to 200 recent commit timestamps + subjects in one fast call so we never spawn git per task.
-  const logRaw = runGitReadOnly(repoRoot, ['log', '-n', '200', '--format=%h\t%ct\t%s']) || '';
-  const commits = [];
-  for (const line of logRaw.split(/\r?\n/)) {
-    if (!line) continue;
-    const [hash, epochSecStr, ...subjectParts] = line.split('\t');
-    const tsMs = Number(epochSecStr) * 1000;
-    if (hash && Number.isFinite(tsMs)) {
-      commits.push({ hash, tsMs, subject: subjectParts.join('\t') });
+    if (files.length < 40) {
+      const uri = kind === 'deleted' ? null : toSafeFileUri(repoRoot, cleanPath);
+      files.push({
+        path: cleanPath,
+        code: code.trim() || 'M',
+        kind,
+        uri,
+      });
     }
   }
 
-  const branchesRaw = runGitReadOnly(repoRoot, ['branch', '--format=%(refname:short)']) || '';
-  const localBranches = new Set(branchesRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+  const total = modified + added + untracked + deleted;
+  return { total, modified, added, untracked, deleted, files };
+}
 
-  const info = {
-    isGit: true,
-    branch,
-    headShort: headShort || null,
-    headDateIso: headDateIso || null,
-    headSubject: headSubject || null,
-    commits,
-    localBranches,
-  };
-  gitCache.set(repoRoot, { at: nowMs, info });
-  return info;
+function inspectWorkingTree(repoRoot, nowMs) {
+  const cached = gitStatusCache.get(repoRoot);
+  if (cached && nowMs - cached.at < GIT_STATUS_CACHE_TTL_MS) {
+    return cached.workingTree;
+  }
+  const raw = runGitReadOnly(repoRoot, ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall'], 1200);
+  const workingTree = parsePorcelainStatus(raw, repoRoot);
+  gitStatusCache.set(repoRoot, { at: nowMs, workingTree });
+  return workingTree;
+}
+
+function inspectGitRepo(repoRoot, nowMs) {
+  const cached = gitLogCache.get(repoRoot);
+  let info;
+  if (cached && nowMs - cached.at < GIT_LOG_CACHE_TTL_MS) {
+    info = cached.info;
+  } else {
+    const isGit = runGitReadOnly(repoRoot, ['rev-parse', '--is-inside-work-tree'])?.trim() === 'true';
+    if (!isGit) {
+      info = { isGit: false, branch: null, headShort: null, headDateIso: null, headSubject: null, commits: [], localBranches: new Set() };
+    } else {
+      const branch = runGitReadOnly(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() || null;
+      const headLine = runGitReadOnly(repoRoot, ['log', '-1', '--format=%h\t%cI\t%s'])?.trim() || '';
+      const [headShort, headDateIso, headSubject] = headLine.split('\t');
+
+      const logRaw = runGitReadOnly(repoRoot, ['log', '-n', '200', '--format=%h\t%ct\t%s'])?.trim() || '';
+      const commits = [];
+      for (const line of logRaw.split(/\r?\n/)) {
+        if (!line) continue;
+        const [hash, epochSecStr, ...subjectParts] = line.split('\t');
+        const tsMs = Number(epochSecStr) * 1000;
+        if (hash && Number.isFinite(tsMs)) {
+          commits.push({ hash, tsMs, subject: subjectParts.join('\t') });
+        }
+      }
+
+      const branchesRaw = runGitReadOnly(repoRoot, ['branch', '--format=%(refname:short)'])?.trim() || '';
+      const localBranches = new Set(branchesRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+
+      info = {
+        isGit: true,
+        branch,
+        headShort: headShort || null,
+        headDateIso: headDateIso || null,
+        headSubject: headSubject || null,
+        commits,
+        localBranches,
+      };
+    }
+    gitLogCache.set(repoRoot, { at: nowMs, info });
+  }
+
+  const workingTree = info.isGit
+    ? inspectWorkingTree(repoRoot, nowMs)
+    : { total: 0, modified: 0, added: 0, untracked: 0, deleted: 0, files: [] };
+
+  return { ...info, workingTree };
 }
 
 function checkRelatedFilesDrift(repoRoot, relatedFiles, sinceMs) {
   if (!Array.isArray(relatedFiles) || relatedFiles.length === 0 || !sinceMs) return [];
   const changed = [];
   const sinceIso = new Date(sinceMs).toISOString();
-  // Cap per-task checks to avoid slowness on huge relatedFiles arrays.
   const sample = relatedFiles.filter((f) => typeof f === 'string' && f.trim()).slice(0, 12);
   for (const rel of sample) {
     const clean = rel.replace(/\\/g, '/').replace(/^\.\//, '');
     if (!clean || clean.startsWith('..') || clean.startsWith('/')) continue;
-    const out = runGitReadOnly(repoRoot, ['log', '-1', `--since=${sinceIso}`, '--format=%h', '--', clean], 800);
+    const out = runGitReadOnly(repoRoot, ['log', '-1', `--since=${sinceIso}`, '--format=%h', '--', clean], 800)?.trim();
     if (out) {
       changed.push({ path: clean, commit: out });
     }
@@ -202,6 +343,7 @@ function scanActiveSessions(repoRoot) {
       platform: typeof data.platform === 'string' ? data.platform : entry.name.split('_')[0] || 'session',
       currentTask: currentRef || null,
       taskDirName: dirName,
+      currentRun: data.current_run ?? null,
       lastSeenAt: typeof data.last_seen_at === 'string' ? data.last_seen_at : null,
       stalePointer: Boolean(currentRef && !exists),
     };
@@ -215,7 +357,6 @@ function scanActiveSessions(repoRoot) {
     }
   }
 
-  // Legacy `.trellis/.current-task` fallback
   const legacyRef = safeReadText(join(repoRoot, '.trellis', '.current-task'), 1024)?.trim();
   if (legacyRef) {
     const dirName = normalizeTaskRefToDirName(legacyRef);
@@ -225,6 +366,7 @@ function scanActiveSessions(repoRoot) {
       platform: 'legacy',
       currentTask: legacyRef,
       taskDirName: dirName,
+      currentRun: null,
       lastSeenAt: null,
       stalePointer: !exists,
     };
@@ -287,7 +429,6 @@ function collectTaskFiles(repoRoot, taskDir, maxDepth = 2) {
 
 /**
  * Compute freshness tier & human-readable staleness reasons.
- * Pure function exported for unit testing.
  */
 export function evaluateTaskFreshness({
   status,
@@ -387,6 +528,7 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
   const taskJsonPath = join(taskDir, 'task.json');
   const raw = safeReadJson(taskJsonPath) || {};
   const { files, latestMtimeMs } = collectTaskFiles(repoRoot, taskDir);
+  const checklist = collectTaskChecklistProgress(taskDir, files);
 
   const createdMs = parseDateMs(raw.createdAt);
   const lastActivityMs = latestMtimeMs || createdMs || nowMs;
@@ -396,11 +538,16 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
   let commitsSinceLastActivity = 0;
   let recentRepoCommits = [];
   let relatedFilesChanged = [];
+  let dirtyRelatedFiles = [];
   let branchMismatch = false;
   let branchMissing = false;
   let worktreeMissing = false;
 
   const isCompleted = archived || COMPLETED_STATUSES.has(status.toLowerCase());
+  const relDir = archived && archiveMonth
+    ? `.trellis/tasks/archive/${archiveMonth}/${dirName}`
+    : `.trellis/tasks/${dirName}`;
+
   if (!isCompleted && gitInfo?.isGit) {
     const newer = gitInfo.commits.filter((c) => c.tsMs > lastActivityMs + 60_000);
     commitsSinceLastActivity = newer.length;
@@ -409,6 +556,26 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     if (Array.isArray(raw.relatedFiles) && raw.relatedFiles.length > 0) {
       relatedFilesChanged = checkRelatedFilesDrift(repoRoot, raw.relatedFiles, lastActivityMs);
     }
+
+    const dirtySet = new Map((gitInfo.workingTree?.files || []).map((f) => [f.path.toLowerCase(), f]));
+    const taskPrefix = `${relDir.toLowerCase()}/`;
+    const matchedDirty = [];
+    for (const [lowerPath, entry] of dirtySet.entries()) {
+      if (lowerPath.startsWith(taskPrefix)) {
+        matchedDirty.push(entry);
+      }
+    }
+    if (Array.isArray(raw.relatedFiles)) {
+      for (const rf of raw.relatedFiles) {
+        if (typeof rf !== 'string') continue;
+        const clean = rf.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+        const hit = dirtySet.get(clean);
+        if (hit && !matchedDirty.some((m) => m.path === hit.path)) {
+          matchedDirty.push(hit);
+        }
+      }
+    }
+    dirtyRelatedFiles = matchedDirty;
 
     if (typeof raw.branch === 'string' && raw.branch.trim()) {
       const targetBranch = raw.branch.trim();
@@ -422,8 +589,7 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
   }
 
   if (!isCompleted && typeof raw.worktree_path === 'string' && raw.worktree_path.trim()) {
-    const wtPath = raw.worktree_path.trim();
-    if (!existsSync(wtPath)) {
+    if (!existsSync(raw.worktree_path.trim())) {
       worktreeMissing = true;
     }
   }
@@ -442,10 +608,6 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     staleDays,
     agingDays,
   });
-
-  const relDir = archived && archiveMonth
-    ? `.trellis/tasks/archive/${archiveMonth}/${dirName}`
-    : `.trellis/tasks/${dirName}`;
 
   const primaryDoc = files.find((f) => f.relPath === 'prd.md') ||
     files.find((f) => f.relPath === 'design.md') ||
@@ -484,6 +646,9 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     lastActivityMs,
     lastActivityIso: new Date(lastActivityMs).toISOString(),
     activeSessions,
+    progress: checklist,
+    subtaskProgress: null,
+    dirtyRelatedFiles,
     gitDrift: {
       commitsSinceLastActivity,
       recentRepoCommits,
@@ -501,6 +666,29 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
       reviewPrompt: `请帮我复核 Trellis 任务 ${dirName}（${relDir}）：对照当前最新代码与 git 历史，判断它是否已经过时；如果仍需要做请帮我更新方案并继续，如果已过时请建议归档。`,
     },
   };
+}
+
+function attachSubtaskProgress(activeTasks, archivedTasks) {
+  const byDir = new Map();
+  for (const t of [...activeTasks, ...archivedTasks]) {
+    byDir.set(t.dirName, t);
+  }
+  for (const t of activeTasks) {
+    const refs = [...new Set([...(t.children || []), ...(t.subtasks || [])])].filter((x) => typeof x === 'string' && x.trim());
+    if (refs.length === 0) continue;
+    let done = 0;
+    for (const ref of refs) {
+      const child = byDir.get(normalizeTaskRefToDirName(ref));
+      if (child && (child.archived || COMPLETED_STATUSES.has(String(child.status).toLowerCase()))) {
+        done += 1;
+      }
+    }
+    t.subtaskProgress = {
+      done,
+      total: refs.length,
+      percent: Math.round((done / refs.length) * 100),
+    };
+  }
 }
 
 function scanDocsTree(repoRoot, subDir, maxDepth = 3) {
@@ -548,7 +736,7 @@ const FRESHNESS_ORDER = {
 };
 
 /**
- * Scan a workspace for `.trellis/` project tasks, stale radar metrics, specs, and journals.
+ * Scan a workspace for `.trellis/` project tasks, checklist progress, stale radar metrics, specs, and journals.
  */
 export function scanTrellisWorkspace(workspaceInput, options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
@@ -578,7 +766,9 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
   }
 
   const developer = readDeveloper(repoRoot);
-  const gitInfo = options.skipGit ? { isGit: false, branch: null, commits: [], localBranches: new Set() } : inspectGitRepo(repoRoot, nowMs);
+  const gitInfo = options.skipGit
+    ? { isGit: false, branch: null, commits: [], localBranches: new Set(), workingTree: { total: 0, modified: 0, added: 0, untracked: 0, deleted: 0, files: [] } }
+    : inspectGitRepo(repoRoot, nowMs);
   const sessionState = scanActiveSessions(repoRoot);
 
   const tasksDir = join(repoRoot, '.trellis', 'tasks');
@@ -602,12 +792,10 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     );
   }
 
-  // Scan archived tasks (.trellis/tasks/archive/<YYYY-MM>/<task-dir>)
   const archiveRoot = join(tasksDir, 'archive');
   for (const monthEntry of safeReadDir(archiveRoot)) {
     if (!monthEntry.isDirectory() || monthEntry.name.startsWith('.')) continue;
     const monthDir = join(archiveRoot, monthEntry.name);
-    // Support both archive/<month>/<task> and direct archive/<task>
     if (safeStat(join(monthDir, 'task.json')).isFile) {
       archivedTasks.push(
         buildTaskEntry(repoRoot, monthDir, monthEntry.name, {
@@ -636,6 +824,8 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     }
   }
 
+  attachSubtaskProgress(activeTasks, archivedTasks);
+
   activeTasks.sort((a, b) => {
     const fa = FRESHNESS_ORDER[a.freshness] ?? 9;
     const fb = FRESHNESS_ORDER[b.freshness] ?? 9;
@@ -655,6 +845,7 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     freshCount: activeTasks.filter((t) => t.freshness === 'fresh' || t.freshness === 'active').length,
     completedUnarchivedCount: activeTasks.filter((t) => t.freshness === 'completed_unarchived').length,
     danglingSessionCount: sessionState.dangling.length,
+    dirtyFileCount: gitInfo.workingTree?.total || 0,
     oldestIdleDays: activeTasks
       .filter((t) => t.freshness === 'stale' || t.freshness === 'aging')
       .reduce((max, t) => Math.max(max, t.idleDays), 0),
@@ -677,6 +868,7 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
       headShort: gitInfo.headShort,
       headDateIso: gitInfo.headDateIso,
       headSubject: gitInfo.headSubject,
+      workingTree: gitInfo.workingTree,
     },
     workflowUri: workflowFile ? toSafeFileUri(repoRoot, workflowFile) : null,
     summary,
