@@ -2,10 +2,10 @@
  * Build and install packages/plugin as a real directory under
  * ~/.gemini/config/plugins/trellis-board.
  *
- * Why copy instead of Windows Junction: Antigravity's plugin scanner skips
- * Windows directory junctions (ReparsePoint). Installing the self-contained
- * bundle as a regular directory ensures reliable cross-platform discovery
- * without touching ~/.gemini/config/config.json.
+ * - Installs as a regular directory (not a Windows Junction), because
+ *   Antigravity's plugin scanner skips ReparsePoints.
+ * - Updates files in-place without deleting the root folder so re-installs
+ *   succeed on Windows even while the sidecar process holds the directory as CWD.
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -24,19 +24,16 @@ execFileSync(process.execPath, [join(root, 'scripts', 'build-plugin.mjs')], { st
 // 2. Ensure ~/.gemini/config/plugins exists
 mkdirSync(pluginsRoot, { recursive: true });
 
-// 3. If target is a legacy junction/symlink from earlier dev setup, unlink it safely
+// 3. Replace legacy symlink/junction if present; otherwise overwrite in-place
 if (existsSync(targetDir)) {
   const lst = lstatSync(targetDir);
   if (lst.isSymbolicLink()) {
     rmSync(targetDir, { force: true });
-  } else {
-    // Only refresh files inside our own trellis-board plugin folder
-    rmSync(targetDir, { recursive: true, force: true });
   }
 }
 
 mkdirSync(targetDir, { recursive: true });
-cpSync(pluginSrc, targetDir, { recursive: true });
+cpSync(pluginSrc, targetDir, { recursive: true, force: true });
 
-console.log(`[install:plugin] Installed self-contained plugin to ${targetDir}`);
-console.log('[install:plugin] Antigravity discovers new plugins automatically without editing config.json.');
+console.log(`[install:plugin] Installed/updated self-contained plugin at ${targetDir}`);
+console.log('[install:plugin] If the sidecar was already running, toggle the plugin off/on in Customizations to reload backend JS.');
