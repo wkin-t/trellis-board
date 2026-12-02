@@ -266,23 +266,29 @@ code, pre { font-family: var(--tb-mono); }
   display: flex; flex-direction: column; gap: 10px;
 }
 .focus-switcher {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 6px; min-width: 0;
 }
 .focus-label {
-  font-size: 11px; font-weight: 600; color: var(--tb-primary);
-  text-transform: uppercase; letter-spacing: 0.03em; margin-right: 2px;
+  font-size: 11.5px; font-weight: 600; color: var(--tb-primary);
+  white-space: nowrap; flex: none;
 }
-.focus-pill {
-  padding: 2px 8px; border-radius: 99px;
-  border: 1px solid var(--tb-line); background: var(--tb-bg);
-  font-size: 11.5px; color: var(--tb-fg-2);
-  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.focus-select {
+  flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 8px;
+  border-radius: var(--r-md); border: 1px solid var(--tb-line);
+  background: var(--tb-bg); color: var(--tb-fg);
+  font-size: 12px; font-weight: 500;
 }
-.focus-pill:hover { border-color: var(--tb-primary); color: var(--tb-fg); }
-.focus-pill.active {
-  border-color: var(--tb-primary); background: var(--tb-primary-soft);
-  color: var(--tb-primary); font-weight: 600;
+.focus-select:focus { border-color: var(--tb-primary); }
+.focus-nav-group { display: inline-flex; gap: 3px; flex: none; }
+.focus-nav-btn {
+  width: 24px; height: 28px; padding: 0;
+  border-radius: var(--r-sm); border: 1px solid var(--tb-line);
+  background: var(--tb-bg); color: var(--tb-fg-muted);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; line-height: 1;
 }
+.focus-nav-btn:hover:not(:disabled) { background: var(--tb-hover); color: var(--tb-fg); }
+.focus-nav-btn:disabled { opacity: 0.35; cursor: default; }
 .focus-parent-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 5px 9px; border-radius: var(--r-md);

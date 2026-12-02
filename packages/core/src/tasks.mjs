@@ -1294,25 +1294,39 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
 
   linkParentChildTasks(activeTasks, archiveScan.indexByDir, { nowMs, staleDays, agingDays });
 
-  // Sort: in-progress / active tasks ALWAYS come first (newest touched first),
+  const priorityRank = (p) => {
+    const m = /^P(\d)$/i.exec(String(p || '').trim());
+    return m ? Number(m[1]) : 9;
+  };
+
+  // Sort: truly in-progress tasks first (active session -> priority -> newest touched),
   // followed by fresh planning, then stale/aging, then completed-unarchived.
+  const isActivelyInProgress = (t) =>
+    !COMPLETED_STATUSES.has(String(t.status).toLowerCase()) &&
+    (t.phase === 'implement' || t.phase === 'review') &&
+    t.freshness !== 'stale' &&
+    t.freshness !== 'aging';
+
   const isOngoing = (t) =>
     !COMPLETED_STATUSES.has(String(t.status).toLowerCase()) &&
-    (t.freshness === 'active' || t.freshness === 'fresh' || (t.phase === 'implement' && t.idleDays < staleDays) || (t.phase === 'review' && t.idleDays < staleDays));
+    (t.freshness === 'active' || t.freshness === 'fresh' || isActivelyInProgress(t));
 
   activeTasks.sort((a, b) => {
+    const ai = isActivelyInProgress(a) ? 0 : 1;
+    const bi = isActivelyInProgress(b) ? 0 : 1;
+    if (ai !== bi) return ai - bi;
+    if (ai === 0) {
+      const aSess = a.activeSessions.length > 0 ? 0 : 1;
+      const bSess = b.activeSessions.length > 0 ? 0 : 1;
+      if (aSess !== bSess) return aSess - bSess;
+      const pa = priorityRank(a.priority);
+      const pb = priorityRank(b.priority);
+      if (pa !== pb) return pa - pb;
+      return b.lastActivityMs - a.lastActivityMs;
+    }
     const ao = isOngoing(a) ? 0 : 1;
     const bo = isOngoing(b) ? 0 : 1;
     if (ao !== bo) return ao - bo;
-    if (ao === 0) {
-      // Among ongoing tasks: session-bound recent tasks first, then newest activity
-      const aSess = a.activeSessions.length > 0 ? 1 : 0;
-      const bSess = b.activeSessions.length > 0 ? 1 : 0;
-      if (Math.abs(b.lastActivityMs - a.lastActivityMs) <= 24 * HOUR_MS && bSess !== aSess) {
-        return bSess - aSess;
-      }
-      return b.lastActivityMs - a.lastActivityMs;
-    }
     const fa = FRESHNESS_ORDER[a.freshness] ?? 9;
     const fb = FRESHNESS_ORDER[b.freshness] ?? 9;
     if (fa !== fb) return fa - fb;
@@ -1322,13 +1336,16 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     return b.lastActivityMs - a.lastActivityMs;
   });
 
-  // Top focus candidates: all ongoing parent + child tasks (in_progress / review / session-active)
-  const focusCandidates = activeTasks
-    .filter((t) => isOngoing(t) || (t.phase === 'implement' && !COMPLETED_STATUSES.has(String(t.status).toLowerCase())))
-    .slice(0, 10)
-    .map((t) => t.dirName);
-
   const activeDirSet = new Set(activeTasks.map((t) => t.dirName));
+
+  // Top focus candidates: strictly top-level actively in-progress tasks (no planning, no stale, no duplicate child)
+  let focusList = activeTasks.filter(
+    (t) => isActivelyInProgress(t) && (!t.parent || !activeDirSet.has(t.parent))
+  );
+  if (focusList.length === 0) {
+    focusList = activeTasks.filter((t) => isOngoing(t) && (!t.parent || !activeDirSet.has(t.parent)));
+  }
+  const focusCandidates = focusList.slice(0, 12).map((t) => t.dirName);
   const topLevelUnfinished = activeTasks.filter(
     (t) => !COMPLETED_STATUSES.has(String(t.status).toLowerCase()) && (!t.parent || !activeDirSet.has(t.parent))
   );

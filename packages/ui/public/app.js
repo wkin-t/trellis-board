@@ -518,12 +518,39 @@
 
     el.classList.remove('hidden');
 
-    const switcherPills = candidates.map((c) => {
-      const isCur = c.dirName === focused.dirName;
+    const formatOptionLabel = (c) => {
       const roleTag = c.orderedChildren && c.orderedChildren.length > 0 ? '[父] ' : c.parent ? '[子] ' : '';
-      const pctTag = c.executionPlan ? ` ${c.executionPlan.done}/${c.executionPlan.total}` : c.subtaskProgress ? ` ${c.subtaskProgress.done}/${c.subtaskProgress.total}` : '';
-      return `<button type="button" class="focus-pill ${isCur ? 'active' : ''}" data-focus-task="${esc(c.dirName)}" title="${esc(c.dirName)} · ${esc(c.title)}">${esc(roleTag)}${esc(c.title)}${esc(pctTag)}</button>`;
-    }).join('');
+      // Prefer subtask progress for parent tasks with children; otherwise executionPlan
+      const progTag = c.subtaskProgress && c.subtaskProgress.total > 0
+        ? ` · ${c.subtaskProgress.done}/${c.subtaskProgress.total} 子任务`
+        : c.executionPlan
+          ? ` · ${c.executionPlan.done}/${c.executionPlan.total}`
+          : '';
+      const timeTag = ` · ${formatRelativeTime(c.lastActivityMs)}`;
+      return `[${c.priority}] ${roleTag}${c.title}${progTag}${timeTag}`;
+    };
+
+    const listForSelect = candidates.some((c) => c.dirName === focused.dirName)
+      ? candidates
+      : [focused, ...candidates];
+
+    const sessionGroup = listForSelect.filter((c) => c.activeSessions && c.activeSessions.length > 0);
+    const otherGroup = listForSelect.filter((c) => !c.activeSessions || c.activeSessions.length === 0);
+
+    const renderOpt = (c) => `<option value="${esc(c.dirName)}" ${c.dirName === focused.dirName ? 'selected' : ''}>${esc(formatOptionLabel(c))}</option>`;
+    let selectBody = '';
+    if (sessionGroup.length > 0 && otherGroup.length > 0) {
+      selectBody = `
+        <optgroup label="● 当前会话活跃 (${sessionGroup.length})">${sessionGroup.map(renderOpt).join('')}</optgroup>
+        <optgroup label="▶ 其他进行中 (${otherGroup.length})">${otherGroup.map(renderOpt).join('')}</optgroup>
+      `;
+    } else {
+      selectBody = listForSelect.map(renderOpt).join('');
+    }
+
+    const curIdx = listForSelect.findIndex((c) => c.dirName === focused.dirName);
+    const prevDir = curIdx > 0 ? listForSelect[curIdx - 1].dirName : '';
+    const nextDir = curIdx >= 0 && curIdx < listForSelect.length - 1 ? listForSelect[curIdx + 1].dirName : '';
 
     const docButtons = (focused.files || []).slice(0, 6).map((f) =>
       `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}">${esc(f.relPath)}</button>`
@@ -557,8 +584,14 @@
     el.innerHTML = `
       ${reloadNotice}
       <div class="focus-switcher">
-        <span class="focus-label">正在推进</span>
-        ${switcherPills}
+        <span class="focus-label">正在推进 (${listForSelect.length})</span>
+        <select class="focus-select" data-focus-select aria-label="切换正在推进的任务">${selectBody}</select>
+        ${listForSelect.length > 1 ? `
+          <div class="focus-nav-group">
+            <button type="button" class="focus-nav-btn" data-focus-task="${esc(prevDir)}" ${prevDir ? '' : 'disabled'} title="上一个进行中任务">‹</button>
+            <button type="button" class="focus-nav-btn" data-focus-task="${esc(nextDir)}" ${nextDir ? '' : 'disabled'} title="下一个进行中任务">›</button>
+          </div>
+        ` : ''}
       </div>
       ${parentBarHtml}
       <div class="task-top">
@@ -1605,7 +1638,9 @@
 
       const focusTaskBtn = e.target.closest('[data-focus-task]');
       if (focusTaskBtn) {
-        state.focusedTaskDir = focusTaskBtn.getAttribute('data-focus-task');
+        const nextDir = focusTaskBtn.getAttribute('data-focus-task');
+        if (!nextDir) return;
+        state.focusedTaskDir = nextDir;
         renderTasksTab();
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
@@ -1699,6 +1734,13 @@
     });
 
     document.addEventListener('change', (e) => {
+      const focusSel = e.target.closest('[data-focus-select]');
+      if (focusSel) {
+        state.focusedTaskDir = focusSel.value;
+        renderTasksTab();
+        return;
+      }
+
       const sel = e.target.closest('[data-channel-select]');
       if (sel) {
         state.selectedChannelId = sel.value;
