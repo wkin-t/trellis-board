@@ -1,8 +1,28 @@
-# Trellis Board
-
-[中文文档](./README.zh-CN.md)
-
-A **read-only** sidecar UI plugin for **Google Antigravity** desktop that brings a native Swarm-style live panel to **[Trellis](https://www.npmjs.com/package/@mindfoldhq/trellis)** workflows.
+<div align="center">
+  <img src="./packages/plugin/assets/logo.svg" width="68" height="68" alt="Trellis Board logo" />
+  <h1>Trellis Board</h1>
+  <p>A <strong>read-only</strong> sidecar UI plugin for <strong>Google Antigravity</strong> desktop that brings a native Swarm-style live panel to <a href="https://www.npmjs.com/package/@mindfoldhq/trellis"><strong>Trellis</strong></a> workflows.</p>
+  <p>
+    <a href="./README.md"><strong>English</strong></a> ·
+    <a href="./README.zh-CN.md">中文文档</a>
+  </p>
+  <p>
+    <a href="./package.json"><img src="https://img.shields.io/github/package-json/v/wkin-t/trellis-board?style=flat-square&label=version&color=2563EB" alt="Version" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/github/license/wkin-t/trellis-board?style=flat-square&color=16A34A" alt="License: MIT" /></a>
+    <img src="https://img.shields.io/badge/Antigravity-Sidecar%20Plugin-182230?style=flat-square" alt="Antigravity Sidecar Plugin" />
+    <a href="https://www.npmjs.com/package/@mindfoldhq/trellis"><img src="https://img.shields.io/badge/Trellis-0.6.x-0EA5E9?style=flat-square" alt="Trellis 0.6.x" /></a>
+    <img src="https://img.shields.io/badge/mode-read--only-15803D?style=flat-square" alt="Read-Only" />
+    <a href="https://github.com/wkin-t/trellis-board/commits/main"><img src="https://img.shields.io/github/last-commit/wkin-t/trellis-board?style=flat-square&color=64748B" alt="Last Commit" /></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 20.0.0" />
+    <img src="https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=111827" alt="JavaScript ESM" />
+    <img src="https://img.shields.io/badge/HTML5-Vanilla-E34F26?style=flat-square&logo=html5&logoColor=white" alt="HTML5 Vanilla" />
+    <img src="https://img.shields.io/badge/CSS-Theme%20Tokens-1572B6?style=flat-square&logo=css&logoColor=white" alt="CSS Theme Tokens" />
+    <img src="https://img.shields.io/badge/dependencies-0%20runtime-10B981?style=flat-square" alt="Zero Runtime Dependencies" />
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-475569?style=flat-square" alt="Cross Platform" />
+  </p>
+</div>
 
 Built to solve two everyday pain points:
 1. **Track live progress cleanly**: See active parent/child task hierarchies, exact execution stage order from `implement.md`, the highlighted next step, and working-tree file edits—all pinned under an Excel-style frozen summary bar.

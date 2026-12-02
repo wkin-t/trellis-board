@@ -1,8 +1,28 @@
-# Trellis Board
-
-[English Documentation](./README.md)
-
-一个面向 **Google Antigravity** 桌面端的**纯只读** Sidecar UI 插件，参考原生 Swarm 面板与桌面端极简风格，为 **[Trellis](https://www.npmjs.com/package/@mindfoldhq/trellis)** 工作流提供实时可视化侧栏。
+<div align="center">
+  <img src="./packages/plugin/assets/logo.svg" width="68" height="68" alt="Trellis Board 图标" />
+  <h1>Trellis Board</h1>
+  <p>面向 <strong>Google Antigravity</strong> 桌面端的<strong>纯只读</strong> Sidecar UI 插件，参考原生 Swarm 面板与桌面端极简风格，为 <a href="https://www.npmjs.com/package/@mindfoldhq/trellis"><strong>Trellis</strong></a> 工作流提供实时可视化侧栏。</p>
+  <p>
+    <a href="./README.md">English</a> ·
+    <a href="./README.zh-CN.md"><strong>中文文档</strong></a>
+  </p>
+  <p>
+    <a href="./package.json"><img src="https://img.shields.io/github/package-json/v/wkin-t/trellis-board?style=flat-square&label=version&color=2563EB" alt="版本" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/github/license/wkin-t/trellis-board?style=flat-square&color=16A34A" alt="MIT 开源协议" /></a>
+    <img src="https://img.shields.io/badge/Antigravity-Sidecar%20Plugin-182230?style=flat-square" alt="Antigravity Sidecar 插件" />
+    <a href="https://www.npmjs.com/package/@mindfoldhq/trellis"><img src="https://img.shields.io/badge/Trellis-0.6.x-0EA5E9?style=flat-square" alt="兼容 Trellis 0.6.x" /></a>
+    <img src="https://img.shields.io/badge/mode-read--only-15803D?style=flat-square" alt="纯只读模式" />
+    <a href="https://github.com/wkin-t/trellis-board/commits/main"><img src="https://img.shields.io/github/last-commit/wkin-t/trellis-board?style=flat-square&color=64748B" alt="最近提交" /></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 20.0.0" />
+    <img src="https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=111827" alt="JavaScript ESM" />
+    <img src="https://img.shields.io/badge/HTML5-Vanilla-E34F26?style=flat-square&logo=html5&logoColor=white" alt="原生 HTML5" />
+    <img src="https://img.shields.io/badge/CSS-Theme%20Tokens-1572B6?style=flat-square&logo=css&logoColor=white" alt="CSS 主题变量" />
+    <img src="https://img.shields.io/badge/dependencies-0%20runtime-10B981?style=flat-square" alt="零运行时依赖" />
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-475569?style=flat-square" alt="支持全平台" />
+  </p>
+</div>
 
 重点解决两个日常开发痛点：
 1. **随时看清正在推进的进度**：把正在进行的父/子任务置顶，直接展开 `implement.md` 里的有序阶段与小步骤（精准高亮下一步），配 Excel 风格顶部冻结总进度栏和当前工作区改动文件。
