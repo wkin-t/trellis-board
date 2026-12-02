@@ -12,6 +12,7 @@
     staleDays: 7,
     taskSearch: '',
     focusedTaskDir: '',
+    resolvedFocusedDir: '',
     focusMenuOpen: false,
     toggledStages: new Map(),  // `${taskDir}:${stageIndex}` -> boolean
     expandedSteps: new Set(),  // `${taskDir}:${stageIndex}:${sgIdx}:${order}`
@@ -272,6 +273,36 @@
 
   function highlightMentions(text) {
     return esc(text).replace(/(^|\s)(@[A-Za-z0-9._-]+)/g, '$1<span class="mention-pill">$2</span>');
+  }
+
+  function isTaskFlowing(task, focusedDir = '') {
+    if (!task || task.archived) return false;
+    if (task.status === 'completed' || task.status === 'done' || task.freshness === 'completed_unarchived') return false;
+    if (task.activeSessions && task.activeSessions.length > 0) return true;
+    if (task.dirtyRelatedFiles && task.dirtyRelatedFiles.length > 0 && task.freshness !== 'stale') return true;
+    if (focusedDir && task.dirName === focusedDir) {
+      return task.status === 'in_progress' || task.status === 'review' || task.freshness === 'active' || task.freshness === 'fresh';
+    }
+    return false;
+  }
+
+  function renderProgressTrackHtml(pct, { flowing = false, hero = false } = {}) {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    const isComplete = clamped >= 100;
+    const isActiveFlow = flowing && !isComplete;
+    const isZeroFlow = isActiveFlow && clamped === 0;
+    const trackCls = [
+      'progress-track',
+      hero ? 'is-hero' : '',
+      isActiveFlow ? 'is-flowing' : '',
+      isZeroFlow ? 'is-flowing-zero' : '',
+    ].filter(Boolean).join(' ');
+    const fillCls = [
+      'progress-fill',
+      isComplete ? 'is-complete' : '',
+      isActiveFlow && clamped > 0 ? 'is-flowing' : '',
+    ].filter(Boolean).join(' ');
+    return `<div class="${trackCls}"><div class="${fillCls}" style="width:${clamped}%"></div></div>`;
   }
 
   // -------------------------------------------------------------------------
@@ -543,7 +574,7 @@
           <span>${esc(plan.sourceFile)} 执行步骤 · 阶段 ${plan.completedStages}/${plan.totalStages} 完成（${plan.done}/${plan.total} 项）</span>
           <span>${plan.percent}%</span>
         </div>
-        <div class="progress-track"><div class="progress-fill ${plan.percent >= 100 ? 'is-complete' : ''}" style="width:${plan.percent}%"></div></div>
+        ${renderProgressTrackHtml(plan.percent, { flowing: isTaskFlowing(task, state.resolvedFocusedDir) })}
       </div>`;
 
     return `
@@ -643,6 +674,8 @@
       ? `<div class="frozen-order" title="${esc(plan.orderNote)}"><strong>顺序：</strong>${esc(plan.orderNote)}</div>`
       : '';
 
+    const isFocusedFlowing = isTaskFlowing(focused, focused.dirName);
+
     el.innerHTML = `
       <div class="frozen-top">
         <span class="frozen-title" title="${esc(focused.dirName)} · ${esc(focused.title)}">${esc(focused.title)}</span>
@@ -651,7 +684,7 @@
           <button type="button" class="ghost-btn is-icon-only" data-scroll-top="1" aria-label="回到顶部" title="回到顶部">${ICONS.arrowUp}</button>
         </div>
       </div>
-      <div class="progress-track"><div class="progress-fill ${pct >= 100 ? 'is-complete' : ''}" style="width:${pct}%"></div></div>
+      ${renderProgressTrackHtml(pct, { flowing: isFocusedFlowing, hero: true })}
       <div class="frozen-subrow">${subLine}</div>
       ${orderLine}
     `;
@@ -664,6 +697,7 @@
     const el = $('active-focus-card');
     const proj = state.data?.project;
     if (!proj || !proj.found) {
+      state.resolvedFocusedDir = '';
       el.classList.add('hidden');
       renderFrozenSummary(null);
       return;
@@ -682,6 +716,7 @@
       .filter(Boolean);
 
     if (candidates.length === 0) {
+      state.resolvedFocusedDir = '';
       el.classList.add('hidden');
       renderFrozenSummary(null);
       return;
@@ -694,6 +729,7 @@
       focused = candidates[0];
     }
 
+    state.resolvedFocusedDir = focused.dirName;
     renderFrozenSummary(focused);
     el.classList.remove('hidden');
 
@@ -841,6 +877,7 @@
     badges.push(`<span class="pill">${esc(formatPhaseLabel(task.phase))}</span>`);
 
     // Task checklist / subtask progress bar
+    const taskFlowing = isTaskFlowing(task, state.resolvedFocusedDir);
     let progressHtml = '';
     if (task.progress && task.progress.total > 0) {
       const pct = task.progress.percent ?? 0;
@@ -854,7 +891,7 @@
             <span>${esc(task.progress.sourceFile || '清单')}进度 ${task.progress.done} / ${task.progress.total}${esc(stageSummary)}</span>
             <span>${pct}%</span>
           </div>
-          <div class="progress-track"><div class="progress-fill ${pct >= 100 ? 'is-complete' : ''}" style="width:${pct}%"></div></div>
+          ${renderProgressTrackHtml(pct, { flowing: taskFlowing })}
           ${nextStepText ? `<div class="next-items"><div class="next-item" title="${esc(nextStepText)}">${esc(nextStepText)}</div></div>` : ''}
         </div>
       `;
@@ -867,7 +904,7 @@
             <span>有序子任务 ${task.subtaskProgress.done} / ${task.subtaskProgress.total}（${task.subtaskProgress.inProgress} 进行中 · ${task.subtaskProgress.pending} 待开始）</span>
             <span>${spct}%</span>
           </div>
-          <div class="progress-track"><div class="progress-fill ${spct >= 100 ? 'is-complete' : ''}" style="width:${spct}%"></div></div>
+          ${renderProgressTrackHtml(spct, { flowing: taskFlowing })}
         </div>
       `;
     }
