@@ -12,6 +12,7 @@
     staleDays: 7,
     taskSearch: '',
     focusedTaskDir: '',
+    freezeHeader: true,
     toggledStages: new Map(),  // `${taskDir}:${stageIndex}` -> boolean
     showCompletedChildren: false,
     showCompletedShelf: false,
@@ -83,6 +84,25 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  // Safe inline markdown renderer (escapes HTML first, then formats `code` and **bold** only)
+  function renderInlineMd(str) {
+    return esc(str)
+      .replace(/`([^`\n]{1,120})`/g, '<code class="inline-code">$1</code>')
+      .replace(/\*\*([^*\n]{1,120})\*\*/g, '<strong>$1</strong>');
+  }
+
+  function syncStickyOffsets() {
+    const header = document.querySelector('.header');
+    const frozen = $('frozen-summary');
+    const headerH = header ? Math.round(header.getBoundingClientRect().height) : 88;
+    document.documentElement.style.setProperty('--tb-header-h', `${headerH}px`);
+    const frozenVisible = frozen && !frozen.classList.contains('hidden') && state.freezeHeader;
+    const frozenH = frozenVisible ? Math.round(frozen.getBoundingClientRect().height) : 0;
+    const stageTop = headerH + frozenH;
+    document.documentElement.style.setProperty('--tb-sticky-stage-top', `${stageTop}px`);
+    document.documentElement.style.setProperty('--tb-sticky-sub-top', `${stageTop + 33}px`);
   }
 
   function showToast(msg) {
@@ -354,17 +374,17 @@
   // -------------------------------------------------------------------------
   // Rendering: Ordered Execution Plan & Ordered Children Pipeline
   // -------------------------------------------------------------------------
-  function renderExecutionPlanHtml(task) {
+  function renderExecutionPlanHtml(task, { omitSummaryHeader = false } = {}) {
     const plan = task.executionPlan;
     if (!plan || !plan.stages || plan.stages.length === 0) return '';
 
-    const orderHtml = plan.orderNote
+    const orderHtml = !omitSummaryHeader && plan.orderNote
       ? `<div class="focus-order-strip"><strong>执行顺序：</strong>${esc(plan.orderNote)}</div>`
       : '';
 
     const nextHtml = plan.nextStep
-      ? `<div class="focus-next-strip"><strong>下一步</strong><span>阶段 ${plan.nextStep.stageIndex}${plan.nextStep.subgroupTitle ? ` · ${esc(plan.nextStep.subgroupTitle)}` : ''} #${plan.nextStep.itemOrder}：${esc(plan.nextStep.text)}</span></div>`
-      : `<div class="focus-next-strip"><strong>状态</strong><span>${esc(plan.sourceFile)} 中全部 ${plan.total} 项步骤均已勾选完成</span></div>`;
+      ? `<div class="focus-next-strip"><span class="focus-next-badge">下一步</span><span class="focus-next-text">阶段 ${plan.nextStep.stageIndex}${plan.nextStep.subgroupTitle ? ` · ${esc(plan.nextStep.subgroupTitle)}` : ''} #${plan.nextStep.itemOrder}：${renderInlineMd(plan.nextStep.text)}</span></div>`
+      : `<div class="focus-next-strip"><span class="focus-next-badge">已完成</span><span class="focus-next-text">${esc(plan.sourceFile)} 中全部 ${plan.total} 项步骤均已勾选完成</span></div>`;
 
     const stagesHtml = plan.stages.map((st) => {
       const toggleKey = `${task.dirName}:${st.index}`;
@@ -379,9 +399,11 @@
         st.status === 'done' ? 'st-done' :
         st.status === 'current' ? 'st-current' :
         st.status === 'in_progress' ? 'st-progress' : 'st-pending';
-      const boxCls =
-        st.status === 'current' ? 'is-current' :
-        st.status === 'done' ? 'is-done' : '';
+      const boxCls = [
+        st.status === 'current' ? 'is-current' : '',
+        st.status === 'done' ? 'is-done' : '',
+        isOpen ? 'is-open' : '',
+      ].filter(Boolean).join(' ');
 
       const commitsHtml = (st.commits || []).slice(0, 2).map((h) => `<span class="pill pill-mono">${esc(h)}</span>`).join('');
 
@@ -389,17 +411,17 @@
       if (isOpen) {
         bodyHtml = `<div class="stage-body">${st.subgroups.map((sg) => {
           const sgHead = sg.title
-            ? `<div class="subgroup-title"><span>${esc(sg.title)}</span><span class="muted-text">${sg.done}/${sg.total}</span></div>`
+            ? `<div class="subgroup-title"><span>${renderInlineMd(sg.title)}</span><span class="muted-text">${sg.done}/${sg.total}</span></div>`
             : '';
           const itemsHtml = sg.items.map((it) => {
             const rowCls = it.done ? 'is-done' : it.isNext ? 'is-next' : '';
             const prefix = it.done ? '✓' : it.isNext ? '▶' : '☐';
-            const notesHtml = (it.notes || []).map((n) => `<div class="step-subnote">${esc(n)}</div>`).join('');
+            const notesHtml = (it.notes || []).map((n) => `<div class="step-subnote">${renderInlineMd(n)}</div>`).join('');
             return `
               <div class="step-row ${rowCls}" title="${esc(it.fullText || it.text)}">
                 <span class="step-num">${prefix} ${it.order}.</span>
                 <div class="step-content">
-                  <div class="step-text">${esc(it.text)}</div>
+                  <div class="step-text">${renderInlineMd(it.text)}</div>
                   ${notesHtml}
                 </div>
               </div>
@@ -422,14 +444,19 @@
       `;
     }).join('');
 
-    return `
+    const progressHeaderHtml = omitSummaryHeader
+      ? ''
+      : `
       <div class="progress-block">
         <div class="progress-head">
           <span>${esc(plan.sourceFile)} 执行步骤 · 阶段 ${plan.completedStages}/${plan.totalStages} 完成（${plan.done}/${plan.total} 项）</span>
           <span>${plan.percent}%</span>
         </div>
         <div class="progress-track"><div class="progress-fill ${plan.percent >= 100 ? 'is-complete' : ''}" style="width:${plan.percent}%"></div></div>
-      </div>
+      </div>`;
+
+    return `
+      ${progressHeaderHtml}
       ${orderHtml}
       ${nextHtml}
       <div class="stage-list">${stagesHtml}</div>
@@ -484,11 +511,72 @@
     `;
   }
 
+  function renderFrozenSummary(focused) {
+    const el = $('frozen-summary');
+    if (!el) return;
+    if (!focused) {
+      el.classList.add('hidden');
+      syncStickyOffsets();
+      return;
+    }
+
+    const plan = focused.executionPlan;
+    const sp = focused.subtaskProgress;
+    const hasProgress = Boolean((plan && plan.total > 0) || (sp && sp.total > 0));
+    if (!hasProgress) {
+      el.classList.add('hidden');
+      syncStickyOffsets();
+      return;
+    }
+
+    el.classList.remove('hidden');
+    el.classList.toggle('is-unpinned', !state.freezeHeader);
+    $('panel-tasks').classList.toggle('unfrozen', !state.freezeHeader);
+
+    let pct = 0;
+    let statText = '';
+    let subLine = '';
+
+    if (sp && sp.total > 0 && (!plan || focused.orderedChildren?.length > 0)) {
+      pct = sp.percent ?? 0;
+      statText = `子任务 ${sp.done}/${sp.total} (${pct}%)`;
+      subLine = `<span>进行中 ${sp.inProgress} · 待开始 ${sp.pending} · 已完成 ${sp.done}</span>`;
+    } else if (plan) {
+      pct = plan.percent ?? 0;
+      statText = `阶段 ${plan.completedStages}/${plan.totalStages} · ${plan.done}/${plan.total} (${pct}%)`;
+      const curStage = plan.currentStageTitle
+        ? `<span class="frozen-stage-name" title="当前阶段 ${plan.currentStageIndex}：${esc(plan.currentStageTitle)}">当前：阶段 ${plan.currentStageIndex} · ${esc(plan.currentStageTitle)}</span>`
+        : `<span class="frozen-stage-name">全部步骤已完成</span>`;
+      subLine = curStage;
+    }
+
+    const orderLine = plan?.orderNote
+      ? `<div class="frozen-order" title="${esc(plan.orderNote)}"><strong>顺序：</strong>${esc(plan.orderNote)}</div>`
+      : '';
+
+    el.innerHTML = `
+      <div class="frozen-top">
+        <span class="frozen-title" title="${esc(focused.dirName)} · ${esc(focused.title)}">${esc(focused.title)}</span>
+        <span class="frozen-stat">${esc(statText)}</span>
+        <div class="frozen-actions">
+          <button type="button" class="mini-btn ${state.freezeHeader ? 'mini-btn-accent' : ''}" data-toggle-freeze="1" title="${state.freezeHeader ? '当前已冻结在顶部，点击取消冻结' : '点击冻结在顶部'}">${state.freezeHeader ? '📌 已冻结' : '冻结总览'}</button>
+          <button type="button" class="mini-btn" data-scroll-top="1" title="回到顶部">↑</button>
+        </div>
+      </div>
+      <div class="progress-track"><div class="progress-fill ${pct >= 100 ? 'is-complete' : ''}" style="width:${pct}%"></div></div>
+      <div class="frozen-stage-tag">${subLine}</div>
+      ${orderLine}
+    `;
+
+    requestAnimationFrame(syncStickyOffsets);
+  }
+
   function renderActiveFocusCard() {
     const el = $('active-focus-card');
     const proj = state.data?.project;
     if (!proj || !proj.found) {
       el.classList.add('hidden');
+      renderFrozenSummary(null);
       return;
     }
 
@@ -506,6 +594,7 @@
 
     if (candidates.length === 0) {
       el.classList.add('hidden');
+      renderFrozenSummary(null);
       return;
     }
 
@@ -516,6 +605,7 @@
       focused = candidates[0];
     }
 
+    renderFrozenSummary(focused);
     el.classList.remove('hidden');
 
     const formatOptionLabel = (c) => {
@@ -575,7 +665,8 @@
       ? `<div class="notice-strip">后台 Sidecar 还在运行旧版本，请到「自定义 → 插件 → Trellis Board」关闭再重新开启一次，即可加载完整有序步骤树与父子任务顺序。</div>`
       : '';
 
-    const planHtml = renderExecutionPlanHtml(focused);
+    const frozenVisible = !$('frozen-summary').classList.contains('hidden');
+    const planHtml = renderExecutionPlanHtml(focused, { omitSummaryHeader: frozenVisible });
     const childrenHtml = renderOrderedChildrenHtml(focused);
     const emptyPlanHint = hasNewBackend && !planHtml && !childrenHtml
       ? `<div class="muted-text">该任务目前暂无 <code>implement.md</code> 步骤清单或子任务列表。${focused.description ? `说明：${esc(focused.description)}` : ''}</div>`
@@ -1626,6 +1717,17 @@
         return;
       }
 
+      if (e.target.closest('[data-toggle-freeze]')) {
+        state.freezeHeader = !state.freezeHeader;
+        renderTasksTab();
+        return;
+      }
+
+      if (e.target.closest('[data-scroll-top]')) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
       const toggleStageBtn = e.target.closest('[data-toggle-stage]');
       if (toggleStageBtn) {
         const key = toggleStageBtn.getAttribute('data-toggle-stage');
@@ -1754,6 +1856,12 @@
       if (!document.hidden) fetchState();
       else schedulePoll();
     });
+
+    window.addEventListener('resize', () => syncStickyOffsets());
+    const headerEl = document.querySelector('.header');
+    if (headerEl && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => syncStickyOffsets()).observe(headerEl);
+    }
   }
 
   // -------------------------------------------------------------------------
