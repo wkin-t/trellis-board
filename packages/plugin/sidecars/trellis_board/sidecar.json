@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Trellis Board",
+  "description": "Live read-only panel for Trellis tasks (with stale/forgotten task radar and Git drift), specs/journals, and multi-agent Trellis Channels.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Trellis Board",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Trellis"
+      }
+    ]
+  }
+}

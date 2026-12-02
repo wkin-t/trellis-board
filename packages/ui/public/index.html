@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+  <title>Trellis Board</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="loading" class="loading" aria-live="polite" aria-busy="true">
+    <div class="skel-head">
+      <span class="skel" style="width: 44%; height: 14px"></span>
+      <span class="skel" style="width: 66%; height: 11px"></span>
+    </div>
+    <div class="skel-tabs">
+      <span class="skel skel-tab"></span>
+      <span class="skel skel-tab"></span>
+      <span class="skel skel-tab"></span>
+      <span class="skel skel-tab"></span>
+    </div>
+    <div class="skel-cards">
+      <div class="skel-card"><span class="skel" style="width: 32%; height: 11px"></span><span class="skel" style="width: 84%; height: 14px"></span><span class="skel" style="width: 60%; height: 11px"></span></div>
+      <div class="skel-card"><span class="skel" style="width: 26%; height: 11px"></span><span class="skel" style="width: 72%; height: 14px"></span><span class="skel" style="width: 52%; height: 11px"></span></div>
+    </div>
+    <p class="loading-text">正在扫描当前工作区的 Trellis 任务与频道…</p>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="header">
+      <div class="header-row">
+        <div class="brand-wrap">
+          <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.75"/>
+            <path d="M8 8h8M8 12h5M8 16h8M15 11v6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+          </svg>
+          <h1 id="project-title" class="title">Trellis Board</h1>
+          <span id="git-branch" class="branch-pill hidden" title="当前 Git 分支"></span>
+        </div>
+
+        <div class="header-actions">
+          <button id="ws-toggle" type="button" class="icon-btn" title="切换或指定监控的工作区目录" aria-expanded="false" aria-controls="ws-drawer">
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.4l1.5 1.7H16A1.5 1.5 0 0 1 17.5 7.2v7.3A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9Z"/>
+            </svg>
+          </button>
+          <button id="refresh-btn" type="button" class="icon-btn" title="立即刷新">
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M16.2 10a6.2 6.2 0 1 1-1.6-4.2M16.2 4v3h-3"/>
+            </svg>
+          </button>
+          <span id="live-indicator" class="live" role="status" title="每 2.5 秒自动轮询更新（纯只读）">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="live-label">Live</span>
+          </span>
+        </div>
+      </div>
+
+      <div id="header-meta" class="meta"></div>
+
+      <div id="ws-drawer" class="ws-drawer hidden">
+        <div class="ws-drawer-row">
+          <input id="ws-input" type="text" class="text-input" placeholder="输入含 .trellis 的本地项目路径（纯只读）" spellcheck="false" autocomplete="off">
+          <button id="ws-apply" type="button" class="btn btn-primary">切换</button>
+          <button id="ws-reset" type="button" class="btn">跟随当前会话</button>
+        </div>
+        <div id="ws-candidates" class="ws-candidates"></div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Trellis 视图">
+        <button type="button" role="tab" class="tab active" data-tab="tasks" aria-selected="true">
+          <span>Tasks</span>
+          <span id="badge-tasks" class="tab-count hidden"></span>
+          <span id="badge-stale" class="tab-alert hidden" title="过时或待跟进任务数"></span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="board" aria-selected="false" tabindex="-1">
+          <span>Board</span>
+          <span id="badge-board" class="tab-count hidden"></span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="workers" aria-selected="false" tabindex="-1">
+          <span>Workers</span>
+          <span id="badge-workers" class="tab-count hidden"></span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="graph" aria-selected="false" tabindex="-1">
+          <span id="tab-label-graph">Graph</span>
+          <span id="badge-graph" class="tab-count hidden"></span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="docs" aria-selected="false" tabindex="-1">
+          <span>Docs</span>
+          <span id="badge-docs" class="tab-count hidden"></span>
+        </button>
+      </nav>
+    </header>
+
+    <main class="main">
+      <!-- Tab 1: Tasks + Stale Radar -->
+      <section id="panel-tasks" class="tab-panel" role="tabpanel">
+        <div id="stale-banner" class="stale-banner hidden"></div>
+        <div id="dangling-banner" class="notice-strip hidden"></div>
+        <div id="tasks-toolbar" class="toolbar hidden">
+          <div class="segmented" role="group" aria-label="任务筛选">
+            <button type="button" class="seg-btn active" data-task-filter="active">未完成</button>
+            <button type="button" class="seg-btn" data-task-filter="risk">只看过时预警</button>
+            <button type="button" class="seg-btn" data-task-filter="archived">已归档</button>
+          </div>
+          <div class="toolbar-right">
+            <span class="toolbar-label">过时阈值</span>
+            <div class="segmented segmented-compact" role="group" aria-label="过时天数阈值">
+              <button type="button" class="seg-btn" data-stale-days="3">3天</button>
+              <button type="button" class="seg-btn active" data-stale-days="7">7天</button>
+              <button type="button" class="seg-btn" data-stale-days="14">14天</button>
+            </div>
+          </div>
+        </div>
+        <div id="tasks-search-wrap" class="search-row hidden">
+          <input id="tasks-search" type="search" class="text-input" placeholder="搜索任务标题、目录名、分支或笔记…" autocomplete="off">
+        </div>
+        <div id="tasks-content"></div>
+      </section>
+
+      <!-- Tab 2: Channels Board -->
+      <section id="panel-board" class="tab-panel hidden" role="tabpanel">
+        <div id="channel-bar" class="channel-bar hidden"></div>
+        <div id="board-toolbar" class="toolbar hidden">
+          <input id="board-search" type="search" class="text-input board-search" placeholder="搜索消息正文、发送者、#seq…" autocomplete="off">
+          <div class="segmented segmented-compact" role="group" aria-label="事件类型">
+            <button type="button" class="seg-btn active" data-kind-filter="messages">消息</button>
+            <button type="button" class="seg-btn" data-kind-filter="all">全部事件</button>
+            <button type="button" class="seg-btn" data-kind-filter="alerts">异常/打断</button>
+          </div>
+          <button id="board-follow" type="button" class="chip-toggle active" title="自动跟踪最新消息">Follow</button>
+        </div>
+        <div id="board-actor-filter" class="actor-filter-bar hidden"></div>
+        <div id="board-feed"></div>
+      </section>
+
+      <!-- Tab 3: Workers -->
+      <section id="panel-workers" class="tab-panel hidden" role="tabpanel">
+        <div id="workers-channel-bar" class="channel-bar hidden"></div>
+        <div id="workers-toolbar" class="toolbar hidden">
+          <span id="workers-summary" class="muted-text"></span>
+          <label class="checkbox-label">
+            <input id="workers-hide-terminal" type="checkbox">
+            <span>隐藏已终止</span>
+          </label>
+        </div>
+        <div id="workers-list"></div>
+      </section>
+
+      <!-- Tab 4: Graph & Forum Threads -->
+      <section id="panel-graph" class="tab-panel hidden" role="tabpanel">
+        <div id="graph-channel-bar" class="channel-bar hidden"></div>
+        <div id="graph-mode-bar" class="toolbar hidden">
+          <div class="segmented segmented-compact" role="group" aria-label="视图模式">
+            <button type="button" class="seg-btn active" data-graph-mode="graph">交互拓扑</button>
+            <button type="button" class="seg-btn" data-graph-mode="threads">Forum 主题帖</button>
+          </div>
+          <label id="graph-hide-wrap" class="checkbox-label">
+            <input id="graph-hide-terminal" type="checkbox">
+            <span>隐藏已终止</span>
+          </label>
+        </div>
+        <div id="graph-canvas"></div>
+      </section>
+
+      <!-- Tab 5: Docs (Specs / Journals / Workflow) -->
+      <section id="panel-docs" class="tab-panel hidden" role="tabpanel">
+        <div id="docs-content"></div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

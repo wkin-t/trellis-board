@@ -1,0 +1,19 @@
+{
+  "name": "trellis-board-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only Antigravity Sidecar UI Plugin monorepo for Trellis Tasks (with Stale Radar) and Multi-Agent Channels.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node --test packages/core/test/*.test.mjs packages/sidecar/test/*.test.mjs",
+    "dev": "node packages/sidecar/src/standalone.mjs",
+    "build:plugin": "node scripts/build-plugin.mjs",
+    "install:plugin": "node scripts/install-plugin.mjs",
+    "unlink:plugin": "pwsh -NoProfile -File scripts/unlink-plugin.ps1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

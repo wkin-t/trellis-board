@@ -1,0 +1,7 @@
+{
+  "name": "@trellis-board/plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Installable Antigravity plugin bundle for Trellis Board."
+}

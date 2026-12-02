@@ -1,0 +1,12 @@
+{
+  "name": "trellis-board",
+  "displayName": "Trellis Board",
+  "description": "Read-only Antigravity sidecar panel for Trellis workflows: stale and forgotten task radar with Git drift, project specs and journals, and multi-agent Trellis Channels.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Trellis Board panel and highlight any stale or forgotten tasks in this workspace",
+    "Review my oldest unfinished Trellis task against recent git commits and advise whether to resume or archive it",
+    "Show active Trellis multi-agent channels and worker statuses in the side pane"
+  ]
+}

@@ -1,0 +1,7 @@
+node_modules/
+packages/plugin/sidecars/trellis_board/dist/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*

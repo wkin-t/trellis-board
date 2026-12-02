@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Square transparent-background icon with ~10% margin, high contrast on both light and dark themes -->
+  <rect x="14" y="14" width="100" height="100" rx="22" fill="#182230" stroke="#3B82F6" stroke-width="5"/>
+  <!-- Trellis lattice -->
+  <g stroke="#E2E8F0" stroke-width="6" stroke-linecap="round">
+    <line x1="36" y1="42" x2="92" y2="42"/>
+    <line x1="36" y1="64" x2="72" y2="64"/>
+    <line x1="36" y1="86" x2="92" y2="86"/>
+    <line x1="48" y1="34" x2="48" y2="94"/>
+    <line x1="80" y1="34" x2="80" y2="56"/>
+  </g>
+  <!-- Stale-radar accent dot -->
+  <circle cx="84" cy="68" r="11" fill="#F59E0B" stroke="#182230" stroke-width="4"/>
+</svg>
