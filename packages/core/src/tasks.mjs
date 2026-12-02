@@ -1,7 +1,7 @@
 /**
  * Read-only Trellis project scanner:
- *  - .trellis/tasks/* (active tasks + stale/forgotten radar + checklist progress + git drift)
- *  - .trellis/tasks/archive/* (archived task history)
+ *  - .trellis/tasks/* (active tasks + ordered execution plan + ordered child task tree + stale radar + git drift)
+ *  - .trellis/tasks/archive/* (lightweight recent archived history)
  *  - .trellis/.runtime/sessions/*.json + legacy .current-task (active session bindings)
  *  - .trellis/spec/** and .trellis/workspace/** (specs & developer journals)
  *  - Read-only git working-tree dirty files (live editing progress)
@@ -24,9 +24,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
 const DOC_PRIORITY = [
+  'implement.md',
   'prd.md',
   'design.md',
-  'implement.md',
   'prompts.md',
   'handoff-prompt.md',
   'task.json',
@@ -37,11 +37,12 @@ const DOC_PRIORITY = [
 const CHECKLIST_FILE_ORDER = ['implement.md', 'prd.md', 'design.md', 'handoff-prompt.md'];
 const COMPLETED_STATUSES = new Set(['completed', 'done', 'cancelled', 'canceled', 'archived']);
 
-// Separate short TTL caches: git log (15s) vs git working-tree status (3s for live edits).
 const gitLogCache = new Map();
 const gitStatusCache = new Map();
+const archiveScanCache = new Map();
 const GIT_LOG_CACHE_TTL_MS = 15_000;
 const GIT_STATUS_CACHE_TTL_MS = 3_000;
+const ARCHIVE_CACHE_TTL_MS = 30_000;
 
 export function inferTaskPhase(status) {
   switch (String(status || '').toLowerCase()) {
@@ -87,7 +88,7 @@ export function parseDateMs(value) {
 }
 
 /**
- * Parse Markdown checklist items (`- [x]` / `- [ ]`) while skipping fenced code blocks.
+ * Parse flat Markdown checklist counts (`- [x]` / `- [ ]`) while skipping fenced code blocks.
  */
 export function parseMarkdownChecklist(markdownText) {
   if (typeof markdownText !== 'string' || !markdownText) {
@@ -118,7 +119,207 @@ export function parseMarkdownChecklist(markdownText) {
   return { done, total, pendingTexts };
 }
 
-function collectTaskChecklistProgress(taskDir, files) {
+function summarizeStepText(rawText) {
+  const cleaned = String(rawText || '').replace(/\s+/g, ' ').trim();
+  // Keep a readable concise headline while preserving full text for hover/expand.
+  const firstClause = cleaned.split(/(?<=[。；！？!?])\s+/)[0] || cleaned;
+  const short = firstClause.length > 130 ? `${firstClause.slice(0, 129)}…` : firstClause;
+  return { short, full: cleaned.slice(0, 600) };
+}
+
+/**
+ * Parse an ordered execution plan (stages -> optional sub-groups -> ordered checklist items)
+ * from a task's `implement.md` (or fallback markdown file).
+ */
+export function parseExecutionPlan(markdownText, sourceFile = 'implement.md') {
+  if (typeof markdownText !== 'string' || !markdownText.trim()) {
+    return null;
+  }
+
+  let inFence = false;
+  let orderNote = null;
+  const stages = [];
+  let currentStage = null;
+  let currentSubgroup = null;
+  let currentItem = null;
+
+  function ensureStage(title) {
+    currentStage = {
+      index: stages.length + 1,
+      title,
+      done: 0,
+      total: 0,
+      percent: 0,
+      status: 'pending', // 'done' | 'current' | 'in_progress' | 'pending'
+      commits: [],
+      subgroups: [],
+    };
+    stages.push(currentStage);
+    currentSubgroup = null;
+    currentItem = null;
+    return currentStage;
+  }
+
+  function ensureSubgroup(title = '') {
+    if (!currentStage) ensureStage('执行步骤');
+    if (!currentSubgroup || (title && currentSubgroup.title !== title)) {
+      currentSubgroup = {
+        title,
+        done: 0,
+        total: 0,
+        items: [],
+      };
+      currentStage.subgroups.push(currentSubgroup);
+    }
+    return currentSubgroup;
+  }
+
+  for (const rawLine of markdownText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+
+    // Capture explicit execution-order note near top of doc, e.g. "**执行顺序**：A → B → C"
+    if (!orderNote) {
+      const orderMatch = /^(?:\*\*)?(?:执行顺序|实施顺序|推进顺序|Execution Order)(?:\*\*)?\s*[：:]\s*(.+)$/i.exec(trimmed);
+      if (orderMatch) {
+        orderNote = orderMatch[1].replace(/\*\*/g, '').trim().slice(0, 260);
+        continue;
+      }
+    }
+
+    // Major stage heading: `## ...`
+    const h2 = /^##\s+(.+?)\s*$/.exec(trimmed);
+    if (h2) {
+      ensureStage(h2[1].replace(/\*\*/g, '').trim());
+      continue;
+    }
+
+    // Sub-stage heading: `### ...` or standalone bold line `**2A ...**` inside a stage
+    const h3 = /^###\s+(.+?)\s*$/.exec(trimmed);
+    if (h3 && currentStage) {
+      currentSubgroup = null;
+      ensureSubgroup(h3[1].replace(/\*\*/g, '').trim());
+      currentItem = null;
+      continue;
+    }
+
+    const boldSub = /^\*\*([^*]{2,90})\*\*\s*$/.exec(trimmed);
+    if (boldSub && currentStage) {
+      currentSubgroup = null;
+      ensureSubgroup(boldSub[1].trim());
+      currentItem = null;
+      continue;
+    }
+
+    // Top-level or indented checkbox item
+    const checkMatch = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.+?)\s*$/.exec(rawLine);
+    if (checkMatch) {
+      const indent = checkMatch[1].length;
+      const checked = checkMatch[2].toLowerCase() === 'x';
+      const { short, full } = summarizeStepText(checkMatch[3]);
+      const sg = ensureSubgroup('');
+      const item = {
+        order: sg.items.length + 1,
+        done: checked,
+        indent,
+        text: short,
+        fullText: full,
+        notes: [],
+      };
+      sg.items.push(item);
+      sg.total += 1;
+      currentStage.total += 1;
+      if (checked) {
+        sg.done += 1;
+        currentStage.done += 1;
+      }
+      currentItem = item;
+      continue;
+    }
+
+    // Capture commit references on result lines inside a stage, e.g. `- 已提交 \`b614260c\``
+    if (currentStage) {
+      const commitMatch = /(?:已提交|提交)\s*`([0-9a-f]{7,12})`/i.exec(trimmed);
+      if (commitMatch && !currentStage.commits.includes(commitMatch[1])) {
+        currentStage.commits.push(commitMatch[1]);
+      }
+      // Capture indented sub-bullets belonging to the current checklist item (up to 3 concise lines)
+      const subBullet = /^(\s{2,})[-*+]\s+(.+?)\s*$/.exec(rawLine);
+      if (subBullet && currentItem && currentItem.notes.length < 3) {
+        currentItem.notes.push(summarizeStepText(subBullet[2]).short);
+      }
+    }
+  }
+
+  // Keep only stages that contain checklist items
+  const activeStages = stages
+    .filter((st) => st.total > 0)
+    .map((st, idx) => ({
+      ...st,
+      index: idx + 1,
+      subgroups: st.subgroups.filter((sg) => sg.items.length > 0),
+      percent: Math.round((st.done / st.total) * 100),
+    }));
+
+  if (activeStages.length === 0) return null;
+
+  let totalDone = 0;
+  let totalItems = 0;
+  let currentStageIndex = -1;
+  let nextStep = null;
+
+  for (let i = 0; i < activeStages.length; i++) {
+    const st = activeStages[i];
+    totalDone += st.done;
+    totalItems += st.total;
+
+    if (st.done === st.total) {
+      st.status = 'done';
+    } else if (currentStageIndex === -1) {
+      currentStageIndex = i;
+      st.status = 'current';
+      // Locate the first unchecked item in this stage as the exact next step
+      for (const sg of st.subgroups) {
+        const firstPending = sg.items.find((it) => !it.done);
+        if (firstPending) {
+          firstPending.isNext = true;
+          nextStep = {
+            stageIndex: st.index,
+            stageTitle: st.title,
+            subgroupTitle: sg.title || null,
+            itemOrder: firstPending.order,
+            text: firstPending.text,
+          };
+          break;
+        }
+      }
+    } else if (st.done > 0) {
+      st.status = 'in_progress';
+    } else {
+      st.status = 'pending';
+    }
+  }
+
+  return {
+    sourceFile,
+    orderNote,
+    done: totalDone,
+    total: totalItems,
+    percent: totalItems > 0 ? Math.round((totalDone / totalItems) * 100) : 0,
+    completedStages: activeStages.filter((s) => s.status === 'done').length,
+    totalStages: activeStages.length,
+    currentStageIndex: currentStageIndex === -1 ? null : currentStageIndex + 1,
+    currentStageTitle: currentStageIndex === -1 ? null : activeStages[currentStageIndex].title,
+    nextStep,
+    stages: activeStages,
+  };
+}
+
+function collectTaskProgress(taskDir, files) {
   const mdFiles = files.filter((f) => !f.relPath.includes('/') && f.name.toLowerCase().endsWith('.md'));
   mdFiles.sort((a, b) => {
     const ia = CHECKLIST_FILE_ORDER.indexOf(a.name.toLowerCase());
@@ -129,6 +330,7 @@ function collectTaskChecklistProgress(taskDir, files) {
     return a.name.localeCompare(b.name);
   });
 
+  let executionPlan = null;
   let total = 0;
   let done = 0;
   const byFile = [];
@@ -137,6 +339,13 @@ function collectTaskChecklistProgress(taskDir, files) {
   for (const f of mdFiles.slice(0, 8)) {
     const text = safeReadText(join(taskDir, f.relPath), 256 * 1024);
     if (!text) continue;
+
+    // Prefer `implement.md` for the ordered execution plan; fall back to first md with checkboxes.
+    if (!executionPlan && (f.name.toLowerCase() === 'implement.md' || f.name.toLowerCase() === 'prd.md')) {
+      const plan = parseExecutionPlan(text, f.relPath);
+      if (plan) executionPlan = plan;
+    }
+
     const res = parseMarkdownChecklist(text);
     if (res.total === 0) continue;
     total += res.total;
@@ -149,12 +358,23 @@ function collectTaskChecklistProgress(taskDir, files) {
     }
   }
 
+  // If executionPlan came from implement.md, make the card headline progress reflect executionPlan
+  // instead of mixing PRD acceptance checkboxes into implementation step counts.
+  const primaryDone = executionPlan ? executionPlan.done : done;
+  const primaryTotal = executionPlan ? executionPlan.total : total;
+
   return {
-    done,
-    total,
-    percent: total > 0 ? Math.round((done / total) * 100) : null,
-    byFile,
-    nextItems,
+    progress: {
+      sourceFile: executionPlan ? executionPlan.sourceFile : (byFile[0]?.file || null),
+      done: primaryDone,
+      total: primaryTotal,
+      percent: primaryTotal > 0 ? Math.round((primaryDone / primaryTotal) * 100) : null,
+      allDocsDone: done,
+      allDocsTotal: total,
+      byFile,
+      nextItems,
+    },
+    executionPlan,
   };
 }
 
@@ -187,10 +407,8 @@ function parsePorcelainStatus(raw, repoRoot) {
     if (line.length < 4) continue;
     const code = line.slice(0, 2);
     let filePath = line.slice(3).trim();
-    // Handle renames: "old -> new"
     const arrowIdx = filePath.indexOf(' -> ');
     if (arrowIdx !== -1) filePath = filePath.slice(arrowIdx + 4).trim();
-    // Strip surrounding quotes if git quoted non-ASCII path
     if (filePath.startsWith('"') && filePath.endsWith('"')) {
       filePath = filePath.slice(1, -1);
     }
@@ -345,6 +563,7 @@ function scanActiveSessions(repoRoot) {
       taskDirName: dirName,
       currentRun: data.current_run ?? null,
       lastSeenAt: typeof data.last_seen_at === 'string' ? data.last_seen_at : null,
+      lastSeenMs: parseDateMs(data.last_seen_at) || safeStat(filePath).mtimeMs,
       stalePointer: Boolean(currentRef && !exists),
     };
     sessions.push(item);
@@ -357,7 +576,8 @@ function scanActiveSessions(repoRoot) {
     }
   }
 
-  const legacyRef = safeReadText(join(repoRoot, '.trellis', '.current-task'), 1024)?.trim();
+  const legacyPath = join(repoRoot, '.trellis', '.current-task');
+  const legacyRef = safeReadText(legacyPath, 1024)?.trim();
   if (legacyRef) {
     const dirName = normalizeTaskRefToDirName(legacyRef);
     const exists = dirName ? safeStat(join(repoRoot, '.trellis', 'tasks', dirName)).isDirectory : false;
@@ -368,6 +588,7 @@ function scanActiveSessions(repoRoot) {
       taskDirName: dirName,
       currentRun: null,
       lastSeenAt: null,
+      lastSeenMs: safeStat(legacyPath).mtimeMs,
       stalePointer: !exists,
     };
     sessions.push(item);
@@ -427,9 +648,6 @@ function collectTaskFiles(repoRoot, taskDir, maxDepth = 2) {
   return { files, latestMtimeMs };
 }
 
-/**
- * Compute freshness tier & human-readable staleness reasons.
- */
 export function evaluateTaskFreshness({
   status,
   archived = false,
@@ -527,13 +745,37 @@ export function evaluateTaskFreshness({
 function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveMonth = null, activeSessions = [], gitInfo, nowMs, staleDays, agingDays }) {
   const taskJsonPath = join(taskDir, 'task.json');
   const raw = safeReadJson(taskJsonPath) || {};
-  const { files, latestMtimeMs } = collectTaskFiles(repoRoot, taskDir);
-  const checklist = collectTaskChecklistProgress(taskDir, files);
+  const status = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : 'planning';
+  const phase = inferTaskPhase(status);
+  const isCompleted = archived || COMPLETED_STATUSES.has(status.toLowerCase());
+
+  // Lightweight scan for archived tasks so repos with 300+ archives stay sub-20ms
+  const { files, latestMtimeMs } = archived
+    ? { files: [], latestMtimeMs: safeStat(taskJsonPath).mtimeMs || safeStat(taskDir).mtimeMs }
+    : collectTaskFiles(repoRoot, taskDir);
+
+  if (archived) {
+    for (const keyFile of ['prd.md', 'implement.md', 'design.md', 'task.json']) {
+      const uri = toSafeFileUri(repoRoot, join(taskDir, keyFile));
+      if (uri) {
+        files.push({
+          name: keyFile,
+          relPath: keyFile,
+          repoRelPath: relative(repoRoot, join(taskDir, keyFile)).replace(/\\/g, '/'),
+          uri,
+          size: safeStat(join(taskDir, keyFile)).size,
+          mtimeMs: safeStat(join(taskDir, keyFile)).mtimeMs,
+        });
+      }
+    }
+  }
+
+  const { progress, executionPlan } = archived
+    ? { progress: { sourceFile: null, done: 0, total: 0, percent: null, allDocsDone: 0, allDocsTotal: 0, byFile: [], nextItems: [] }, executionPlan: null }
+    : collectTaskProgress(taskDir, files);
 
   const createdMs = parseDateMs(raw.createdAt);
   const lastActivityMs = latestMtimeMs || createdMs || nowMs;
-  const status = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : 'planning';
-  const phase = inferTaskPhase(status);
 
   let commitsSinceLastActivity = 0;
   let recentRepoCommits = [];
@@ -543,7 +785,6 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
   let branchMissing = false;
   let worktreeMissing = false;
 
-  const isCompleted = archived || COMPLETED_STATUSES.has(status.toLowerCase());
   const relDir = archived && archiveMonth
     ? `.trellis/tasks/archive/${archiveMonth}/${dirName}`
     : `.trellis/tasks/${dirName}`;
@@ -609,9 +850,9 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     agingDays,
   });
 
-  const primaryDoc = files.find((f) => f.relPath === 'prd.md') ||
+  const primaryDoc = files.find((f) => f.relPath === 'implement.md') ||
+    files.find((f) => f.relPath === 'prd.md') ||
     files.find((f) => f.relPath === 'design.md') ||
-    files.find((f) => f.relPath === 'implement.md') ||
     files[0] || null;
 
   return {
@@ -636,7 +877,7 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     baseBranch: typeof raw.base_branch === 'string' ? raw.base_branch : null,
     worktreePath: typeof raw.worktree_path === 'string' ? raw.worktree_path : null,
     prUrl: typeof raw.pr_url === 'string' ? raw.pr_url : null,
-    parent: typeof raw.parent === 'string' ? raw.parent : null,
+    parent: typeof raw.parent === 'string' && raw.parent.trim() ? normalizeTaskRefToDirName(raw.parent) : null,
     subtasks: Array.isArray(raw.subtasks) ? raw.subtasks : [],
     children: Array.isArray(raw.children) ? raw.children : [],
     relatedFiles: Array.isArray(raw.relatedFiles) ? raw.relatedFiles : [],
@@ -646,8 +887,10 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     lastActivityMs,
     lastActivityIso: new Date(lastActivityMs).toISOString(),
     activeSessions,
-    progress: checklist,
+    progress,
+    executionPlan,
     subtaskProgress: null,
+    orderedChildren: [],
     dirtyRelatedFiles,
     gitDrift: {
       commitsSinceLastActivity,
@@ -668,27 +911,166 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
   };
 }
 
-function attachSubtaskProgress(activeTasks, archivedTasks) {
-  const byDir = new Map();
-  for (const t of [...activeTasks, ...archivedTasks]) {
-    byDir.set(t.dirName, t);
-  }
+/**
+ * Link parent tasks to ordered child summaries (preserving exact `children` / `subtasks` order)
+ * and annotate child tasks with their parent's title.
+ */
+function linkParentChildTasks(activeTasks, archivedIndexByDir) {
+  const activeByDir = new Map(activeTasks.map((t) => [t.dirName, t]));
+
   for (const t of activeTasks) {
-    const refs = [...new Set([...(t.children || []), ...(t.subtasks || [])])].filter((x) => typeof x === 'string' && x.trim());
-    if (refs.length === 0) continue;
-    let done = 0;
-    for (const ref of refs) {
-      const child = byDir.get(normalizeTaskRefToDirName(ref));
-      if (child && (child.archived || COMPLETED_STATUSES.has(String(child.status).toLowerCase()))) {
-        done += 1;
+    // Also back-link children that only declare `parent` even if omitted from parent's array
+    const orderedRefs = [];
+    const seen = new Set();
+    for (const rawRef of [...(t.children || []), ...(t.subtasks || [])]) {
+      const dir = normalizeTaskRefToDirName(rawRef);
+      if (dir && !seen.has(dir)) {
+        seen.add(dir);
+        orderedRefs.push(dir);
       }
     }
+    for (const candidate of activeTasks) {
+      if (candidate.parent === t.dirName && !seen.has(candidate.dirName)) {
+        seen.add(candidate.dirName);
+        orderedRefs.push(candidate.dirName);
+      }
+    }
+
+    if (orderedRefs.length === 0) continue;
+
+    let done = 0;
+    let inProgress = 0;
+    let pending = 0;
+    const orderedChildren = [];
+
+    orderedRefs.forEach((childDir, idx) => {
+      const activeChild = activeByDir.get(childDir);
+      if (activeChild) {
+        activeChild.parentTitle = t.title;
+        const isDone = COMPLETED_STATUSES.has(String(activeChild.status).toLowerCase());
+        if (isDone) done += 1;
+        else if (activeChild.phase === 'implement' || activeChild.phase === 'review') inProgress += 1;
+        else pending += 1;
+
+        orderedChildren.push({
+          order: idx + 1,
+          dirName: childDir,
+          title: activeChild.title,
+          status: activeChild.status,
+          phase: activeChild.phase,
+          freshness: activeChild.freshness,
+          idleDays: activeChild.idleDays,
+          archived: false,
+          progress: activeChild.progress?.total > 0
+            ? { done: activeChild.progress.done, total: activeChild.progress.total, percent: activeChild.progress.percent }
+            : null,
+          currentStageTitle: activeChild.executionPlan?.currentStageTitle || null,
+          primaryDocUri: activeChild.primaryDoc?.uri || null,
+          primaryDocName: activeChild.primaryDoc?.relPath || null,
+          hasActiveSession: activeChild.activeSessions.length > 0,
+        });
+        return;
+      }
+
+      const archChild = archivedIndexByDir.get(childDir);
+      if (archChild) {
+        done += 1;
+        orderedChildren.push({
+          order: idx + 1,
+          dirName: childDir,
+          title: archChild.title || childDir,
+          status: 'archived',
+          phase: 'archived',
+          freshness: 'archived',
+          idleDays: 0,
+          archived: true,
+          archiveMonth: archChild.archiveMonth,
+          progress: null,
+          currentStageTitle: null,
+          primaryDocUri: archChild.primaryDocUri || null,
+          primaryDocName: archChild.primaryDocName || null,
+          hasActiveSession: false,
+        });
+        return;
+      }
+
+      pending += 1;
+      orderedChildren.push({
+        order: idx + 1,
+        dirName: childDir,
+        title: childDir,
+        status: 'missing',
+        phase: 'unknown',
+        freshness: 'unknown',
+        idleDays: 0,
+        archived: false,
+        progress: null,
+        currentStageTitle: null,
+        primaryDocUri: null,
+        primaryDocName: null,
+        hasActiveSession: false,
+      });
+    });
+
+    t.orderedChildren = orderedChildren;
     t.subtaskProgress = {
       done,
-      total: refs.length,
-      percent: Math.round((done / refs.length) * 100),
+      inProgress,
+      pending,
+      total: orderedChildren.length,
+      percent: Math.round((done / orderedChildren.length) * 100),
     };
   }
+}
+
+function scanArchiveIndex(repoRoot, archiveRoot, nowMs) {
+  const cached = archiveScanCache.get(archiveRoot);
+  if (cached && nowMs - cached.at < ARCHIVE_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const indexByDir = new Map();
+  const candidates = [];
+
+  for (const monthEntry of safeReadDir(archiveRoot)) {
+    if (!monthEntry.isDirectory() || monthEntry.name.startsWith('.')) continue;
+    const monthDir = join(archiveRoot, monthEntry.name);
+    if (safeStat(join(monthDir, 'task.json')).isFile) {
+      candidates.push({ dirName: monthEntry.name, taskDir: monthDir, archiveMonth: 'archive' });
+      continue;
+    }
+    for (const taskEntry of safeReadDir(monthDir)) {
+      if (!taskEntry.isDirectory() || taskEntry.name.startsWith('.')) continue;
+      candidates.push({ dirName: taskEntry.name, taskDir: join(monthDir, taskEntry.name), archiveMonth: monthEntry.name });
+    }
+  }
+
+  // Sort newest months/names first so we only read full metadata for recent 60 archives
+  candidates.sort((a, b) => {
+    const m = b.archiveMonth.localeCompare(a.archiveMonth);
+    if (m !== 0) return m;
+    return b.dirName.localeCompare(a.dirName);
+  });
+
+  for (const c of candidates) {
+    // Cheap index record for parent->children lookups across all archives
+    const tj = safeReadJson(join(c.taskDir, 'task.json'), 32 * 1024);
+    const primary = toSafeFileUri(repoRoot, join(c.taskDir, 'implement.md'))
+      ? { uri: toSafeFileUri(repoRoot, join(c.taskDir, 'implement.md')), name: 'implement.md' }
+      : toSafeFileUri(repoRoot, join(c.taskDir, 'prd.md'))
+        ? { uri: toSafeFileUri(repoRoot, join(c.taskDir, 'prd.md')), name: 'prd.md' }
+        : null;
+    indexByDir.set(c.dirName, {
+      dirName: c.dirName,
+      archiveMonth: c.archiveMonth,
+      title: tj?.title || tj?.name || c.dirName,
+      primaryDocUri: primary?.uri || null,
+      primaryDocName: primary?.name || null,
+    });
+  }
+
+  const result = { totalArchived: candidates.length, recentCandidates: candidates.slice(0, 60), indexByDir };
+  archiveScanCache.set(archiveRoot, { at: nowMs, data: result });
+  return result;
 }
 
 function scanDocsTree(repoRoot, subDir, maxDepth = 3) {
@@ -727,16 +1109,17 @@ function scanDocsTree(repoRoot, subDir, maxDepth = 3) {
 }
 
 const FRESHNESS_ORDER = {
-  stale: 0,
-  aging: 1,
-  active: 2,
-  fresh: 3,
+  active: 0,
+  fresh: 1,
+  stale: 2,
+  aging: 3,
   completed_unarchived: 4,
   archived: 5,
 };
 
 /**
- * Scan a workspace for `.trellis/` project tasks, checklist progress, stale radar metrics, specs, and journals.
+ * Scan a workspace for `.trellis/` project tasks, ordered execution plans, parent-child trees,
+ * stale radar metrics, specs, and journals.
  */
 export function scanTrellisWorkspace(workspaceInput, options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
@@ -773,7 +1156,6 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
 
   const tasksDir = join(repoRoot, '.trellis', 'tasks');
   const activeTasks = [];
-  const archivedTasks = [];
 
   for (const entry of safeReadDir(tasksDir)) {
     if (!entry.isDirectory()) continue;
@@ -793,55 +1175,58 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
   }
 
   const archiveRoot = join(tasksDir, 'archive');
-  for (const monthEntry of safeReadDir(archiveRoot)) {
-    if (!monthEntry.isDirectory() || monthEntry.name.startsWith('.')) continue;
-    const monthDir = join(archiveRoot, monthEntry.name);
-    if (safeStat(join(monthDir, 'task.json')).isFile) {
-      archivedTasks.push(
-        buildTaskEntry(repoRoot, monthDir, monthEntry.name, {
-          archived: true,
-          archiveMonth: 'archive',
-          gitInfo,
-          nowMs,
-          staleDays,
-          agingDays,
-        })
-      );
-      continue;
-    }
-    for (const taskEntry of safeReadDir(monthDir)) {
-      if (!taskEntry.isDirectory() || taskEntry.name.startsWith('.')) continue;
-      archivedTasks.push(
-        buildTaskEntry(repoRoot, join(monthDir, taskEntry.name), taskEntry.name, {
-          archived: true,
-          archiveMonth: monthEntry.name,
-          gitInfo,
-          nowMs,
-          staleDays,
-          agingDays,
-        })
-      );
-    }
-  }
+  const archiveScan = scanArchiveIndex(repoRoot, archiveRoot, nowMs);
+  const archivedTasks = archiveScan.recentCandidates.map((c) =>
+    buildTaskEntry(repoRoot, c.taskDir, c.dirName, {
+      archived: true,
+      archiveMonth: c.archiveMonth,
+      gitInfo,
+      nowMs,
+      staleDays,
+      agingDays,
+    })
+  );
 
-  attachSubtaskProgress(activeTasks, archivedTasks);
+  linkParentChildTasks(activeTasks, archiveScan.indexByDir);
 
   activeTasks.sort((a, b) => {
     const fa = FRESHNESS_ORDER[a.freshness] ?? 9;
     const fb = FRESHNESS_ORDER[b.freshness] ?? 9;
     if (fa !== fb) return fa - fb;
-    if (b.staleScore !== a.staleScore) return b.staleScore - a.staleScore;
+    if (a.freshness === 'stale' || a.freshness === 'aging') {
+      if (b.staleScore !== a.staleScore) return b.staleScore - a.staleScore;
+    }
     return b.lastActivityMs - a.lastActivityMs;
   });
 
-  archivedTasks.sort((a, b) => b.lastActivityMs - a.lastActivityMs);
+  // Identify the current in-progress focus candidates (unfinished tasks that are active/fresh or recently touched)
+  const focusCandidates = activeTasks
+    .filter((t) => !COMPLETED_STATUSES.has(String(t.status).toLowerCase()) && (t.freshness === 'active' || t.freshness === 'fresh' || t.phase === 'implement' || t.phase === 'review'))
+    .sort((a, b) => {
+      // Prioritize unfinished tasks that have a recent session OR very recent file activity
+      const aScore = (a.activeSessions.length > 0 && a.idleDays < staleDays ? 2 : 0) + (a.executionPlan ? 1 : 0);
+      const bScore = (b.activeSessions.length > 0 && b.idleDays < staleDays ? 2 : 0) + (b.executionPlan ? 1 : 0);
+      if (Math.abs(b.lastActivityMs - a.lastActivityMs) > 48 * HOUR_MS) {
+        return b.lastActivityMs - a.lastActivityMs;
+      }
+      if (bScore !== aScore) return bScore - aScore;
+      return b.lastActivityMs - a.lastActivityMs;
+    })
+    .slice(0, 8)
+    .map((t) => t.dirName);
+
+  const activeDirSet = new Set(activeTasks.map((t) => t.dirName));
+  const topLevelUnfinished = activeTasks.filter(
+    (t) => !COMPLETED_STATUSES.has(String(t.status).toLowerCase()) && (!t.parent || !activeDirSet.has(t.parent))
+  );
 
   const summary = {
     totalActive: activeTasks.length,
-    totalArchived: archivedTasks.length,
+    topLevelUnfinishedCount: topLevelUnfinished.length,
+    totalArchived: archiveScan.totalArchived,
     staleCount: activeTasks.filter((t) => t.freshness === 'stale').length,
     agingCount: activeTasks.filter((t) => t.freshness === 'aging').length,
-    sessionActiveCount: activeTasks.filter((t) => t.activeSessions.length > 0).length,
+    sessionActiveCount: activeTasks.filter((t) => t.activeSessions.length > 0 && !COMPLETED_STATUSES.has(String(t.status).toLowerCase())).length,
     freshCount: activeTasks.filter((t) => t.freshness === 'fresh' || t.freshness === 'active').length,
     completedUnarchivedCount: activeTasks.filter((t) => t.freshness === 'completed_unarchived').length,
     danglingSessionCount: sessionState.dangling.length,
@@ -872,10 +1257,11 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     },
     workflowUri: workflowFile ? toSafeFileUri(repoRoot, workflowFile) : null,
     summary,
+    focusCandidates,
     sessions: sessionState.sessions,
     danglingSessions: sessionState.dangling,
     tasks: activeTasks,
-    archivedTasks: archivedTasks.slice(0, 60),
+    archivedTasks,
     specs,
     journals,
   };

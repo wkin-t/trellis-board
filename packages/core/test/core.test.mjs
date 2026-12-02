@@ -10,6 +10,7 @@ import {
   formatProgressDetail,
   getTrellisChannelDetail,
   listTrellisChannels,
+  parseExecutionPlan,
   parseMarkdownChecklist,
   reduceChannelMetadata,
   reduceThreads,
@@ -141,9 +142,10 @@ test('scanTrellisWorkspace detects stale tasks, active sessions, archive, and sp
     assert.equal(res.summary.sessionActiveCount, 1);
     assert.equal(res.summary.danglingSessionCount, 1);
     assert.equal(res.summary.totalArchived, 1);
-    assert.equal(res.tasks[0].dirName, '01-05-forgotten-feature');
-    assert.equal(res.tasks[0].freshness, 'stale');
-    assert.equal(res.tasks[1].freshness, 'active');
+    assert.equal(res.tasks[0].dirName, '12-01-live-work');
+    assert.equal(res.tasks[0].freshness, 'active');
+    assert.equal(res.tasks[1].dirName, '01-05-forgotten-feature');
+    assert.equal(res.tasks[1].freshness, 'stale');
     assert.equal(res.specs.length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -253,4 +255,85 @@ test('reduceWorkers extracts live Claude/Codex progress steps and merges stream 
   const formatted = formatProgressDetail({ tool: 'shell', status: 'failed', input_summary: 'npm test' });
   assert.equal(formatted.failed, true);
   assert.ok(formatted.label.includes('shell: npm test'));
+});
+
+test('parseExecutionPlan extracts orderNote, ordered stages, subgroups, commits, and exact nextStep', () => {
+  const md = [
+    '# 实施步骤',
+    '**执行顺序**：阶段 1 → 阶段 2A → 阶段 3',
+    '## 阶段 1：底座',
+    '- [x] 新增迁移 V89',
+    '- 已提交 `b614260c`。',
+    '## 阶段 2：核心拦截',
+    '**2A 归档与撤回**',
+    '- [x] 补充 close-options 接口',
+    '- [ ] 新增 V90 迁移',
+    '  - 验证空库约束',
+    '**2B 服务端检查**',
+    '- [ ] 拦截批量提交',
+    '## 阶段 3：验证',
+    '- [ ] 跑全量集成测试',
+  ].join('\n');
+
+  const plan = parseExecutionPlan(md, 'implement.md');
+  assert.ok(plan);
+  assert.equal(plan.orderNote, '阶段 1 → 阶段 2A → 阶段 3');
+  assert.equal(plan.done, 2);
+  assert.equal(plan.total, 5);
+  assert.equal(plan.totalStages, 3);
+  assert.equal(plan.completedStages, 1);
+  assert.equal(plan.currentStageIndex, 2);
+  assert.equal(plan.stages[0].status, 'done');
+  assert.deepEqual(plan.stages[0].commits, ['b614260c']);
+  assert.equal(plan.stages[1].status, 'current');
+  assert.equal(plan.stages[1].subgroups.length, 2);
+  assert.equal(plan.stages[1].subgroups[0].title, '2A 归档与撤回');
+  assert.equal(plan.stages[1].subgroups[0].items[1].isNext, true);
+  assert.deepEqual(plan.stages[1].subgroups[0].items[1].notes, ['验证空库约束']);
+  assert.equal(plan.nextStep.stageIndex, 2);
+  assert.equal(plan.nextStep.subgroupTitle, '2A 归档与撤回');
+  assert.equal(plan.nextStep.itemOrder, 2);
+  assert.equal(plan.stages[2].status, 'pending');
+});
+
+test('scanTrellisWorkspace preserves ordered children across active and archived tasks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tb-tree-'));
+  try {
+    const parentDir = join(root, '.trellis', 'tasks', '12-01-epic');
+    const c2Dir = join(root, '.trellis', 'tasks', '12-01-step2');
+    const c1Arch = join(root, '.trellis', 'tasks', 'archive', '2026-11', '11-30-step1');
+    mkdirSync(parentDir, { recursive: true });
+    mkdirSync(c2Dir, { recursive: true });
+    mkdirSync(c1Arch, { recursive: true });
+
+    writeFileSync(
+      join(parentDir, 'task.json'),
+      JSON.stringify({ id: 'epic', title: 'Epic', status: 'in_progress', children: ['11-30-step1', '12-01-step2'] }),
+      'utf-8'
+    );
+    writeFileSync(
+      join(c2Dir, 'task.json'),
+      JSON.stringify({ id: 'step2', title: 'Second Step', status: 'in_progress', parent: '12-01-epic' }),
+      'utf-8'
+    );
+    writeFileSync(
+      join(c1Arch, 'task.json'),
+      JSON.stringify({ id: 'step1', title: 'First Step', status: 'completed' }),
+      'utf-8'
+    );
+
+    const res = scanTrellisWorkspace(root, { skipGit: true });
+    const epic = res.tasks.find((t) => t.dirName === '12-01-epic');
+    assert.ok(epic);
+    assert.equal(epic.orderedChildren.length, 2);
+    assert.equal(epic.orderedChildren[0].order, 1);
+    assert.equal(epic.orderedChildren[0].dirName, '11-30-step1');
+    assert.equal(epic.orderedChildren[0].archived, true);
+    assert.equal(epic.orderedChildren[1].order, 2);
+    assert.equal(epic.orderedChildren[1].dirName, '12-01-step2');
+    assert.equal(epic.subtaskProgress.done, 1);
+    assert.equal(epic.subtaskProgress.total, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

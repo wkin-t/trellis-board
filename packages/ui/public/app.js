@@ -10,6 +10,11 @@
     taskFilter: 'active',      // 'active' | 'risk' | 'archived'
     staleDays: 7,
     taskSearch: '',
+    focusedTaskDir: '',
+    toggledStages: new Map(),  // `${taskDir}:${stageIndex}` -> boolean
+    showCompletedChildren: false,
+    showCompletedShelf: false,
+    showAllDirtyFiles: false,
     expandedTasks: new Set(),
     expandedMsgs: new Set(),
     expandedThreads: new Set(),
@@ -337,6 +342,208 @@
   }
 
   // -------------------------------------------------------------------------
+  // Rendering: Ordered Execution Plan & Ordered Children Pipeline
+  // -------------------------------------------------------------------------
+  function renderExecutionPlanHtml(task) {
+    const plan = task.executionPlan;
+    if (!plan || !plan.stages || plan.stages.length === 0) return '';
+
+    const orderHtml = plan.orderNote
+      ? `<div class="focus-order-strip"><strong>执行顺序：</strong>${esc(plan.orderNote)}</div>`
+      : '';
+
+    const nextHtml = plan.nextStep
+      ? `<div class="focus-next-strip"><strong>下一步</strong><span>阶段 ${plan.nextStep.stageIndex}${plan.nextStep.subgroupTitle ? ` · ${esc(plan.nextStep.subgroupTitle)}` : ''} #${plan.nextStep.itemOrder}：${esc(plan.nextStep.text)}</span></div>`
+      : `<div class="focus-next-strip"><strong>状态</strong><span>${esc(plan.sourceFile)} 中全部 ${plan.total} 项步骤均已勾选完成</span></div>`;
+
+    const stagesHtml = plan.stages.map((st) => {
+      const toggleKey = `${task.dirName}:${st.index}`;
+      const defaultOpen = st.status === 'current';
+      const isOpen = state.toggledStages.has(toggleKey) ? state.toggledStages.get(toggleKey) : defaultOpen;
+
+      const icon =
+        st.status === 'done' ? '✓' :
+        st.status === 'current' ? '▶' :
+        st.status === 'in_progress' ? '◐' : '○';
+      const iconCls =
+        st.status === 'done' ? 'st-done' :
+        st.status === 'current' ? 'st-current' :
+        st.status === 'in_progress' ? 'st-progress' : 'st-pending';
+      const boxCls =
+        st.status === 'current' ? 'is-current' :
+        st.status === 'done' ? 'is-done' : '';
+
+      const commitsHtml = (st.commits || []).slice(0, 2).map((h) => `<span class="pill pill-mono">${esc(h)}</span>`).join('');
+
+      let bodyHtml = '';
+      if (isOpen) {
+        bodyHtml = `<div class="stage-body">${st.subgroups.map((sg) => {
+          const sgHead = sg.title
+            ? `<div class="subgroup-title"><span>${esc(sg.title)}</span><span class="muted-text">${sg.done}/${sg.total}</span></div>`
+            : '';
+          const itemsHtml = sg.items.map((it) => {
+            const rowCls = it.done ? 'is-done' : it.isNext ? 'is-next' : '';
+            const prefix = it.done ? '✓' : it.isNext ? '▶' : '☐';
+            const notesHtml = (it.notes || []).map((n) => `<div class="step-subnote">${esc(n)}</div>`).join('');
+            return `
+              <div class="step-row ${rowCls}" title="${esc(it.fullText || it.text)}">
+                <span class="step-num">${prefix} ${it.order}.</span>
+                <div class="step-content">
+                  <div class="step-text">${esc(it.text)}</div>
+                  ${notesHtml}
+                </div>
+              </div>
+            `;
+          }).join('');
+          return `<div>${sgHead}<div class="step-items">${itemsHtml}</div></div>`;
+        }).join('')}</div>`;
+      }
+
+      return `
+        <div class="stage-box ${boxCls}">
+          <button type="button" class="stage-header" data-toggle-stage="${esc(toggleKey)}" data-default-open="${defaultOpen ? '1' : '0'}" aria-expanded="${isOpen ? 'true' : 'false'}">
+            <span class="stage-icon ${iconCls}">${icon}</span>
+            <span class="stage-title" title="${esc(st.title)}">${st.index}. ${esc(st.title)}</span>
+            ${commitsHtml}
+            <span class="stage-meta">${st.done}/${st.total} ${isOpen ? '▾' : '▸'}</span>
+          </button>
+          ${bodyHtml}
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="progress-block">
+        <div class="progress-head">
+          <span>${esc(plan.sourceFile)} 执行步骤 · 阶段 ${plan.completedStages}/${plan.totalStages} 完成（${plan.done}/${plan.total} 项）</span>
+          <span>${plan.percent}%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill ${plan.percent >= 100 ? 'is-complete' : ''}" style="width:${plan.percent}%"></div></div>
+      </div>
+      ${orderHtml}
+      ${nextHtml}
+      <div class="stage-list">${stagesHtml}</div>
+    `;
+  }
+
+  function renderOrderedChildrenHtml(task) {
+    const all = task.orderedChildren || [];
+    if (all.length === 0) return '';
+    const sp = task.subtaskProgress;
+    const shown = state.showCompletedChildren
+      ? all
+      : all.filter((c) => !c.archived && c.status !== 'completed' && c.status !== 'done');
+    const hiddenDoneCount = all.length - shown.length;
+
+    const rowsHtml = shown.length > 0
+      ? shown.map((c) => {
+          const isDone = c.archived || c.status === 'completed' || c.status === 'done';
+          const icon = isDone ? '✓' : c.phase === 'implement' || c.phase === 'review' ? '▶' : '○';
+          const iconCls = isDone ? 'st-done' : c.phase === 'implement' || c.phase === 'review' ? 'st-current' : 'st-pending';
+          const progTag = c.progress ? `<span class="pill pill-mono">${c.progress.done}/${c.progress.total}</span>` : '';
+          const stageTag = c.currentStageTitle ? `<span class="pill" title="当前阶段">${esc(c.currentStageTitle.slice(0, 18))}</span>` : '';
+          const actionBtn = !c.archived && c.status !== 'missing'
+            ? `<button type="button" class="mini-btn" data-focus-task="${esc(c.dirName)}" title="切到顶部查看此子任务的详细步骤">查看</button>`
+            : c.primaryDocUri
+              ? `<button type="button" class="mini-btn" data-open-uri="${esc(c.primaryDocUri)}" data-open-name="${esc(c.primaryDocName || c.dirName)}">文档</button>`
+              : '';
+          return `
+            <div class="child-row ${isDone ? 'is-done' : ''}">
+              <span class="child-order">#${c.order}</span>
+              <span class="stage-icon ${iconCls}">${icon}</span>
+              <span class="child-title" title="${esc(c.dirName)} · ${esc(c.title)}">${esc(c.title)}</span>
+              ${stageTag}
+              ${progTag}
+              <span class="pill">${esc(c.archived ? '已归档' : c.status)}</span>
+              ${actionBtn}
+            </div>
+          `;
+        }).join('')
+      : `<div class="muted-text">全部 ${all.length} 个子任务均已完成或归档。</div>`;
+
+    return `
+      <div class="children-box">
+        <div class="children-head">
+          <span>有序子任务（${sp ? `${sp.done}/${sp.total} 完成` : all.length}）</span>
+          <button type="button" class="mini-btn" data-toggle-completed-children="1">
+            ${state.showCompletedChildren ? '仅看未完成' : `显示全部 ${all.length} 项${hiddenDoneCount > 0 ? `（含 ${hiddenDoneCount} 已完）` : ''}`}
+          </button>
+        </div>
+        <div class="children-list">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderActiveFocusCard() {
+    const el = $('active-focus-card');
+    const proj = state.data?.project;
+    if (!proj || !proj.found) {
+      el.classList.add('hidden');
+      return;
+    }
+
+    const candidates = (proj.focusCandidates || [])
+      .map((dir) => proj.tasks.find((t) => t.dirName === dir))
+      .filter(Boolean);
+
+    if (candidates.length === 0) {
+      el.classList.add('hidden');
+      return;
+    }
+
+    let focused = state.focusedTaskDir
+      ? proj.tasks.find((t) => t.dirName === state.focusedTaskDir)
+      : null;
+    if (!focused) {
+      focused = candidates[0];
+    }
+
+    el.classList.remove('hidden');
+
+    const switcherPills = candidates.map((c) => {
+      const isCur = c.dirName === focused.dirName;
+      const pctTag = c.executionPlan ? ` ${c.executionPlan.done}/${c.executionPlan.total}` : c.subtaskProgress ? ` ${c.subtaskProgress.done}/${c.subtaskProgress.total}` : '';
+      return `<button type="button" class="focus-pill ${isCur ? 'active' : ''}" data-focus-task="${esc(c.dirName)}" title="${esc(c.dirName)} · ${esc(c.title)}">${esc(c.title)}${esc(pctTag)}</button>`;
+    }).join('');
+
+    const docButtons = (focused.files || []).slice(0, 6).map((f) =>
+      `<button type="button" class="doc-btn" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.relPath)}">${esc(f.relPath)}</button>`
+    ).join('');
+
+    const planHtml = renderExecutionPlanHtml(focused);
+    const childrenHtml = renderOrderedChildrenHtml(focused);
+    const emptyPlanHint = !planHtml && !childrenHtml
+      ? `<div class="muted-text">该任务目前暂无 <code>implement.md</code> 步骤清单或子任务列表。${focused.description ? `说明：${esc(focused.description)}` : ''}</div>`
+      : '';
+
+    el.innerHTML = `
+      <div class="focus-switcher">
+        <span class="focus-label">正在推进</span>
+        ${switcherPills}
+      </div>
+      <div class="task-top">
+        <div class="task-title-wrap">
+          <h2 class="task-title">${esc(focused.title)}</h2>
+          <div class="task-dir">
+            <span>${esc(focused.dirName)}</span>
+            ${focused.parentTitle ? `<span>属于：${esc(focused.parentTitle)}</span>` : ''}
+            <span>最后改动 ${esc(formatRelativeTime(focused.lastActivityMs))}</span>
+          </div>
+        </div>
+        <div class="task-badges">
+          ${focused.activeSessions.length > 0 ? `<span class="pill pill-primary">会话活跃</span>` : ''}
+          <span class="pill">${esc(focused.priority)}</span>
+          <span class="pill">${esc(formatPhaseLabel(focused.phase))}</span>
+        </div>
+      </div>
+      ${planHtml}
+      ${childrenHtml}
+      ${emptyPlanHint}
+      ${docButtons ? `<div class="doc-pills">${docButtons}</div>` : ''}
+    `;
+  }
+
+  // -------------------------------------------------------------------------
   // Rendering: Tab 1 — Tasks + Stale Radar
   // -------------------------------------------------------------------------
   function renderTaskCard(task) {
@@ -377,17 +584,18 @@
     let progressHtml = '';
     if (task.progress && task.progress.total > 0) {
       const pct = task.progress.percent ?? 0;
-      const nextHtml = (task.progress.nextItems || []).slice(0, 2).map((item) =>
-        `<div class="next-item" title="${esc(item.file)}: ${esc(item.text)}">${esc(item.text)}</div>`
-      ).join('');
+      const stageSummary = task.executionPlan?.currentStageTitle
+        ? ` · 当前：阶段 ${task.executionPlan.currentStageIndex} ${task.executionPlan.currentStageTitle}`
+        : '';
+      const nextStepText = task.executionPlan?.nextStep?.text || task.progress.nextItems?.[0]?.text || '';
       progressHtml += `
         <div class="progress-block">
           <div class="progress-head">
-            <span>清单进度 ${task.progress.done} / ${task.progress.total}</span>
+            <span>${esc(task.progress.sourceFile || '清单')}进度 ${task.progress.done} / ${task.progress.total}${esc(stageSummary)}</span>
             <span>${pct}%</span>
           </div>
           <div class="progress-track"><div class="progress-fill ${pct >= 100 ? 'is-complete' : ''}" style="width:${pct}%"></div></div>
-          ${nextHtml ? `<div class="next-items">${nextHtml}</div>` : ''}
+          ${nextStepText ? `<div class="next-items"><div class="next-item" title="${esc(nextStepText)}">${esc(nextStepText)}</div></div>` : ''}
         </div>
       `;
     }
@@ -396,7 +604,7 @@
       progressHtml += `
         <div class="progress-block">
           <div class="progress-head">
-            <span>子任务进度 ${task.subtaskProgress.done} / ${task.subtaskProgress.total}</span>
+            <span>有序子任务 ${task.subtaskProgress.done} / ${task.subtaskProgress.total}（${task.subtaskProgress.inProgress} 进行中 · ${task.subtaskProgress.pending} 待开始）</span>
             <span>${spct}%</span>
           </div>
           <div class="progress-track"><div class="progress-fill ${spct >= 100 ? 'is-complete' : ''}" style="width:${spct}%"></div></div>
@@ -414,6 +622,7 @@
 
     const metaBits = [
       `<span>${esc(task.dirName)}</span>`,
+      task.parentTitle ? `<span>属于：${esc(task.parentTitle)}</span>` : '',
       task.assignee ? `<span>@${esc(task.assignee)}</span>` : '',
       task.branch ? `<span>branch: ${esc(task.branch)}</span>` : '',
       `<span>最后改动 ${esc(formatRelativeTime(task.lastActivityMs))}</span>`,
@@ -422,6 +631,12 @@
     let detailsHtml = '';
     if (isExpanded) {
       const blocks = [];
+      if (task.executionPlan) {
+        blocks.push(`<div>${renderExecutionPlanHtml(task)}</div>`);
+      }
+      if (task.orderedChildren && task.orderedChildren.length > 0) {
+        blocks.push(`<div>${renderOrderedChildrenHtml(task)}</div>`);
+      }
       if (task.description) {
         blocks.push(`<div><div class="detail-label">任务说明</div><div>${esc(task.description)}</div></div>`);
       }
@@ -484,11 +699,12 @@
         ${docButtons ? `<div class="doc-pills">${docButtons}</div>` : ''}
         <div class="task-actions">
           <div class="action-group">
-            ${!task.archived ? `<button type="button" class="mini-btn mini-btn-accent" data-copy="${esc(task.commands.reviewPrompt)}" data-copy-label="已复制复核提示词，可直接发给 Agent">复制复核提示词</button>` : ''}
-            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.start)}" data-copy-label="已复制续做命令">复制 start 命令</button>` : ''}
-            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.archive)}" data-copy-label="已复制归档命令">复制 archive 命令</button>` : ''}
+            ${!task.archived && (task.executionPlan || (task.orderedChildren && task.orderedChildren.length > 0)) ? `<button type="button" class="mini-btn mini-btn-accent" data-focus-task="${esc(task.dirName)}">置顶看步骤</button>` : ''}
+            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.reviewPrompt)}" data-copy-label="已复制复核提示词，可直接发给 Agent">复制复核提示词</button>` : ''}
+            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.start)}" data-copy-label="已复制续做命令">复制 start</button>` : ''}
+            ${!task.archived ? `<button type="button" class="mini-btn" data-copy="${esc(task.commands.archive)}" data-copy-label="已复制归档命令">复制 archive</button>` : ''}
           </div>
-          <button type="button" class="mini-btn" data-toggle-task="${esc(task.relDir)}">${isExpanded ? '收起详情' : '查看详情'}</button>
+          <button type="button" class="mini-btn" data-toggle-task="${esc(task.relDir)}">${isExpanded ? '收起详情' : '展开步骤/详情'}</button>
         </div>
         ${detailsHtml}
       </article>
@@ -540,7 +756,8 @@
         dirty.deleted ? `${dirty.deleted} 删除` : '',
       ].filter(Boolean).join(' · ');
 
-      const fileChips = (dirty.files || []).slice(0, 10).map((f) => {
+      const showLimit = state.showAllDirtyFiles ? 40 : 8;
+      const fileChips = (dirty.files || []).slice(0, showLimit).map((f) => {
         if (f.uri) {
           return `<button type="button" class="dirty-chip" data-open-uri="${esc(f.uri)}" data-open-name="${esc(f.path)}" title="点击打开 ${esc(f.path)}"><span class="dirty-code k-${esc(f.kind)}">${esc(f.code)}</span><span>${esc(f.path)}</span></button>`;
         }
@@ -554,7 +771,7 @@
         </div>
         <div class="live-files-wrap">
           ${fileChips}
-          ${dirty.total > 10 ? `<span class="muted-text">还有 ${dirty.total - 10} 个文件未展开</span>` : ''}
+          ${dirty.total > 8 ? `<button type="button" class="mini-btn" data-toggle-dirty-files="1">${state.showAllDirtyFiles ? '收起文件列表' : `展开其余 ${Math.min(40, dirty.total) - 8} 项`}</button>` : ''}
         </div>
       `);
     }
@@ -563,6 +780,7 @@
   }
 
   function renderTasksTab() {
+    renderActiveFocusCard();
     renderLiveNowCard();
     const proj = state.data?.project;
     const banner = $('stale-banner');
@@ -651,9 +869,14 @@
       return;
     }
 
+    const activeDirSet = new Set((proj.tasks || []).map((t) => t.dirName));
     let list = (proj.tasks || []).filter(matchQuery);
     if (state.taskFilter === 'risk') {
       list = list.filter((t) => t.freshness === 'stale' || t.freshness === 'aging' || t.freshness === 'completed_unarchived');
+    } else if (!q) {
+      // In default view, collapse child tasks inside their active parent's ordered children list
+      // so large backlogs don't flood the top-level feed.
+      list = list.filter((t) => !t.parent || !activeDirSet.has(t.parent));
     }
 
     if (list.length === 0) {
@@ -666,15 +889,15 @@
       return;
     }
 
-    const groups = [
-      { key: 'stale', label: '严重过时 / 疑似遗忘', dot: 'dot-stale', items: list.filter((t) => t.freshness === 'stale') },
-      { key: 'aging', label: '开始变凉 / 待跟进', dot: 'dot-aging', items: list.filter((t) => t.freshness === 'aging') },
+    const primaryGroups = [
       { key: 'active', label: '当前会话正在推进', dot: 'dot-active', items: list.filter((t) => t.freshness === 'active') },
       { key: 'fresh', label: '近期活跃', dot: 'dot-fresh', items: list.filter((t) => t.freshness === 'fresh') },
-      { key: 'completed_unarchived', label: '已完成但尚未归档', dot: 'dot-done', items: list.filter((t) => t.freshness === 'completed_unarchived') },
+      { key: 'stale', label: '严重过时 / 疑似遗忘', dot: 'dot-stale', items: list.filter((t) => t.freshness === 'stale') },
+      { key: 'aging', label: '开始变凉 / 待跟进', dot: 'dot-aging', items: list.filter((t) => t.freshness === 'aging') },
     ].filter((g) => g.items.length > 0);
 
-    container.innerHTML = groups
+    const completedUnarchived = list.filter((t) => t.freshness === 'completed_unarchived');
+    let html = primaryGroups
       .map((g) => `
         <div class="group-block">
           <div class="group-header"><span class="group-dot ${g.dot}"></span>${esc(g.label)} (${g.items.length})</div>
@@ -682,6 +905,21 @@
         </div>
       `)
       .join('');
+
+    if (completedUnarchived.length > 0) {
+      const shelfOpen = state.showCompletedShelf || Boolean(q);
+      html += `
+        <div class="group-block">
+          <button type="button" class="shelf-toggle" data-toggle-completed-shelf="1" aria-expanded="${shelfOpen ? 'true' : 'false'}">
+            <span><span class="group-dot dot-done" style="display:inline-block;margin-right:6px"></span>已完成但尚未归档 (${completedUnarchived.length})</span>
+            <span>${shelfOpen ? '收起 ▾' : '点击展开 ▸'}</span>
+          </button>
+          ${shelfOpen ? completedUnarchived.map(renderTaskCard).join('') : ''}
+        </div>
+      `;
+    }
+
+    container.innerHTML = html;
   }
 
   // -------------------------------------------------------------------------
@@ -1193,6 +1431,7 @@
 
     $('ws-apply').addEventListener('click', () => {
       state.manualWorkspace = $('ws-input').value.trim();
+      state.focusedTaskDir = '';
       state.etag = '';
       toggleWorkspaceDrawer(false);
       fetchState({ force: true });
@@ -1202,6 +1441,7 @@
     });
     $('ws-reset').addEventListener('click', () => {
       state.manualWorkspace = '';
+      state.focusedTaskDir = '';
       state.etag = '';
       toggleWorkspaceDrawer(false);
       fetchState({ force: true });
@@ -1280,6 +1520,42 @@
       const copyBtn = e.target.closest('[data-copy]');
       if (copyBtn) {
         copyText(copyBtn.getAttribute('data-copy'), copyBtn.getAttribute('data-copy-label'));
+        return;
+      }
+
+      const toggleStageBtn = e.target.closest('[data-toggle-stage]');
+      if (toggleStageBtn) {
+        const key = toggleStageBtn.getAttribute('data-toggle-stage');
+        const defOpen = toggleStageBtn.getAttribute('data-default-open') === '1';
+        const curOpen = state.toggledStages.has(key) ? state.toggledStages.get(key) : defOpen;
+        state.toggledStages.set(key, !curOpen);
+        renderTasksTab();
+        return;
+      }
+
+      const focusTaskBtn = e.target.closest('[data-focus-task]');
+      if (focusTaskBtn) {
+        state.focusedTaskDir = focusTaskBtn.getAttribute('data-focus-task');
+        renderTasksTab();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (e.target.closest('[data-toggle-completed-children]')) {
+        state.showCompletedChildren = !state.showCompletedChildren;
+        renderTasksTab();
+        return;
+      }
+
+      if (e.target.closest('[data-toggle-completed-shelf]')) {
+        state.showCompletedShelf = !state.showCompletedShelf;
+        renderTasksTab();
+        return;
+      }
+
+      if (e.target.closest('[data-toggle-dirty-files]')) {
+        state.showAllDirtyFiles = !state.showAllDirtyFiles;
+        renderLiveNowCard();
         return;
       }
 

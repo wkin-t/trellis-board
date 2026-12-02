@@ -14,6 +14,7 @@ export {
   evaluateTaskFreshness,
   inferTaskPhase,
   parseDateMs,
+  parseExecutionPlan,
   parseMarkdownChecklist,
   scanTrellisWorkspace,
 } from './tasks.mjs';
