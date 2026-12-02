@@ -95,8 +95,9 @@ export function buildStatePayload(query = {}, options = {}) {
     workspaces: query.workspaces,
   });
 
+  const forceRefresh = query.refresh === '1' || query.refresh === 'true';
   const project = active
-    ? scanTrellisWorkspace(active.path, { staleDays, nowMs: options.nowMs })
+    ? scanTrellisWorkspace(active.path, { staleDays, nowMs: options.nowMs, forceRefresh })
     : {
         found: false,
         workspacePath: null,

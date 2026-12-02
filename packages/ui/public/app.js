@@ -2,8 +2,9 @@
  * Trellis Board Frontend (Zero-dependency vanilla JS, strictly read-only)
  */
 (function () {
-  const POLL_ACTIVE_MS = 2500;
-  const POLL_HIDDEN_MS = 30000;
+  const POLL_WORKER_ACTIVE_MS = 2000;
+  const POLL_NORMAL_MS = 5000;
+  const POLL_HIDDEN_MS = 60000;
 
   const state = {
     activeTab: 'tasks',
@@ -180,7 +181,7 @@
   // -------------------------------------------------------------------------
   // Polling & API fetch
   // -------------------------------------------------------------------------
-  async function fetchState({ force = false } = {}) {
+  async function fetchState({ force = false, refresh = false } = {}) {
     if (state.inFlight) return;
     state.inFlight = true;
     try {
@@ -195,7 +196,10 @@
       if (state.selectedChannelId) {
         params.set('channel', state.selectedChannelId);
       }
-      if (!force && state.etag) {
+      if (refresh) {
+        params.set('refresh', '1');
+      }
+      if (!force && !refresh && state.etag) {
         params.set('etag', state.etag);
       }
 
@@ -231,7 +235,12 @@
 
   function schedulePoll() {
     clearTimeout(state.pollTimer);
-    const delay = document.hidden ? POLL_HIDDEN_MS : POLL_ACTIVE_MS;
+    let delay = POLL_NORMAL_MS;
+    if (document.hidden) {
+      delay = POLL_HIDDEN_MS;
+    } else if ((state.data?.channels?.midTurnWorkerTotal || 0) > 0) {
+      delay = POLL_WORKER_ACTIVE_MS;
+    }
     state.pollTimer = setTimeout(() => fetchState(), delay);
   }
 
@@ -1486,8 +1495,8 @@
     $('ws-toggle').addEventListener('click', () => toggleWorkspaceDrawer());
     $('refresh-btn').addEventListener('click', () => {
       state.etag = '';
-      fetchState({ force: true });
-      showToast('已刷新');
+      fetchState({ force: true, refresh: true });
+      showToast('已强制刷新');
     });
 
     $('ws-apply').addEventListener('click', () => {

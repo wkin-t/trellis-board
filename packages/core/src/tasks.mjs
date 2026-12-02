@@ -39,10 +39,14 @@ const COMPLETED_STATUSES = new Set(['completed', 'done', 'cancelled', 'canceled'
 
 const gitLogCache = new Map();
 const gitStatusCache = new Map();
+const relatedDriftCache = new Map();
 const archiveScanCache = new Map();
-const GIT_LOG_CACHE_TTL_MS = 15_000;
-const GIT_STATUS_CACHE_TTL_MS = 3_000;
-const ARCHIVE_CACHE_TTL_MS = 30_000;
+const taskDiskCache = new Map();
+const docsTreeCache = new Map();
+const GIT_LOG_CACHE_TTL_MS = 30_000;
+const GIT_STATUS_CACHE_TTL_MS = 10_000;
+const ARCHIVE_CACHE_TTL_MS = 60_000;
+const DOCS_CACHE_TTL_MS = 30_000;
 
 export function inferTaskPhase(status) {
   switch (String(status || '').toLowerCase()) {
@@ -443,9 +447,9 @@ function parsePorcelainStatus(raw, repoRoot) {
   return { total, modified, added, untracked, deleted, files };
 }
 
-function inspectWorkingTree(repoRoot, nowMs) {
+function inspectWorkingTree(repoRoot, nowMs, forceRefresh = false) {
   const cached = gitStatusCache.get(repoRoot);
-  if (cached && nowMs - cached.at < GIT_STATUS_CACHE_TTL_MS) {
+  if (!forceRefresh && cached && nowMs - cached.at < GIT_STATUS_CACHE_TTL_MS) {
     return cached.workingTree;
   }
   const raw = runGitReadOnly(repoRoot, ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall'], 1200);
@@ -454,10 +458,10 @@ function inspectWorkingTree(repoRoot, nowMs) {
   return workingTree;
 }
 
-function inspectGitRepo(repoRoot, nowMs) {
+function inspectGitRepo(repoRoot, nowMs, forceRefresh = false) {
   const cached = gitLogCache.get(repoRoot);
   let info;
-  if (cached && nowMs - cached.at < GIT_LOG_CACHE_TTL_MS) {
+  if (!forceRefresh && cached && nowMs - cached.at < GIT_LOG_CACHE_TTL_MS) {
     info = cached.info;
   } else {
     const isGit = runGitReadOnly(repoRoot, ['rev-parse', '--is-inside-work-tree'])?.trim() === 'true';
@@ -496,25 +500,39 @@ function inspectGitRepo(repoRoot, nowMs) {
   }
 
   const workingTree = info.isGit
-    ? inspectWorkingTree(repoRoot, nowMs)
+    ? inspectWorkingTree(repoRoot, nowMs, forceRefresh)
     : { total: 0, modified: 0, added: 0, untracked: 0, deleted: 0, files: [] };
 
   return { ...info, workingTree };
 }
 
-function checkRelatedFilesDrift(repoRoot, relatedFiles, sinceMs) {
+function checkRelatedFilesDrift(repoRoot, headShort, relatedFiles, sinceMs) {
   if (!Array.isArray(relatedFiles) || relatedFiles.length === 0 || !sinceMs) return [];
+  const sample = relatedFiles
+    .filter((f) => typeof f === 'string' && f.trim())
+    .map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''))
+    .filter((clean) => clean && !clean.startsWith('..') && !clean.startsWith('/'))
+    .slice(0, 12);
+  if (sample.length === 0) return [];
+
+  // Keyed by repo + HEAD commit + task mtime + file list: immutable while HEAD and task stay unchanged
+  const cacheKey = `${repoRoot}|${headShort || 'nohead'}|${Math.floor(sinceMs / 1000)}|${sample.join(',')}`;
+  const hit = relatedDriftCache.get(cacheKey);
+  if (hit) return hit;
+
   const changed = [];
   const sinceIso = new Date(sinceMs).toISOString();
-  const sample = relatedFiles.filter((f) => typeof f === 'string' && f.trim()).slice(0, 12);
-  for (const rel of sample) {
-    const clean = rel.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!clean || clean.startsWith('..') || clean.startsWith('/')) continue;
+  for (const clean of sample) {
     const out = runGitReadOnly(repoRoot, ['log', '-1', `--since=${sinceIso}`, '--format=%h', '--', clean], 800)?.trim();
     if (out) {
       changed.push({ path: clean, commit: out });
     }
   }
+
+  if (relatedDriftCache.size > 512) {
+    relatedDriftCache.delete(relatedDriftCache.keys().next().value);
+  }
+  relatedDriftCache.set(cacheKey, changed);
   return changed;
 }
 
@@ -745,40 +763,83 @@ export function evaluateTaskFreshness({
   };
 }
 
-function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveMonth = null, activeSessions = [], gitInfo, nowMs, staleDays, agingDays }) {
-  const taskJsonPath = join(taskDir, 'task.json');
-  const raw = safeReadJson(taskJsonPath) || {};
-  const status = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : 'planning';
-  const phase = inferTaskPhase(status);
-  const isCompleted = archived || COMPLETED_STATUSES.has(status.toLowerCase());
+function computeTaskDirFingerprint(taskDir) {
+  const parts = [];
+  const rootSt = safeStat(taskDir);
+  parts.push(`d:${rootSt.mtimeMs}`);
+  for (const entry of safeReadDir(taskDir)) {
+    if (entry.name.startsWith('.') || entry.name === '__pycache__' || entry.name === 'node_modules') continue;
+    const st = safeStat(join(taskDir, entry.name));
+    parts.push(`${entry.name}:${st.size}:${st.mtimeMs}`);
+  }
+  return parts.join('|');
+}
 
-  // Lightweight scan for archived tasks so repos with 300+ archives stay sub-20ms
-  const { files, latestMtimeMs } = archived
-    ? { files: [], latestMtimeMs: safeStat(taskJsonPath).mtimeMs || safeStat(taskDir).mtimeMs }
-    : collectTaskFiles(repoRoot, taskDir);
+function loadActiveTaskDiskData(repoRoot, taskDir) {
+  const fp = computeTaskDirFingerprint(taskDir);
+  const hit = taskDiskCache.get(taskDir);
+  if (hit && hit.fp === fp) {
+    return hit.data;
+  }
+
+  const taskJsonPath = join(taskDir, 'task.json');
+  const hasTaskJson = safeStat(taskJsonPath).isFile;
+  const raw = hasTaskJson ? (safeReadJson(taskJsonPath) || {}) : {};
+  const { files, latestMtimeMs } = collectTaskFiles(repoRoot, taskDir);
+  const { progress, executionPlan } = collectTaskProgress(taskDir, files);
+  const data = { raw, hasTaskJson, files, latestMtimeMs, progress, executionPlan };
+
+  if (taskDiskCache.size > 512) {
+    taskDiskCache.delete(taskDiskCache.keys().next().value);
+  }
+  taskDiskCache.set(taskDir, { fp, data });
+  return data;
+}
+
+function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveMonth = null, activeSessions = [], gitInfo, nowMs, staleDays, agingDays }) {
+  let raw;
+  let hasTaskJson;
+  let files;
+  let latestMtimeMs;
+  let progress;
+  let executionPlan;
 
   if (archived) {
+    const taskJsonPath = join(taskDir, 'task.json');
+    const tjStat = safeStat(taskJsonPath);
+    hasTaskJson = tjStat.isFile;
+    raw = hasTaskJson ? (safeReadJson(taskJsonPath, 32 * 1024) || {}) : {};
+    latestMtimeMs = tjStat.mtimeMs || safeStat(taskDir).mtimeMs;
+    files = [];
     for (const keyFile of ['prd.md', 'implement.md', 'design.md', 'task.json']) {
-      const uri = toSafeFileUri(repoRoot, join(taskDir, keyFile));
+      const full = join(taskDir, keyFile);
+      const fst = safeStat(full);
+      if (!fst.isFile) continue;
+      const uri = toSafeFileUri(repoRoot, full);
       if (uri) {
         files.push({
           name: keyFile,
           relPath: keyFile,
-          repoRelPath: relative(repoRoot, join(taskDir, keyFile)).replace(/\\/g, '/'),
+          repoRelPath: relative(repoRoot, full).replace(/\\/g, '/'),
           uri,
-          size: safeStat(join(taskDir, keyFile)).size,
-          mtimeMs: safeStat(join(taskDir, keyFile)).mtimeMs,
+          size: fst.size,
+          mtimeMs: fst.mtimeMs,
         });
       }
     }
+    progress = { sourceFile: null, done: 0, total: 0, percent: null, allDocsDone: 0, allDocsTotal: 0, byFile: [], nextItems: [] };
+    executionPlan = null;
+  } else {
+    ({ raw, hasTaskJson, files, latestMtimeMs, progress, executionPlan } = loadActiveTaskDiskData(repoRoot, taskDir));
   }
 
-  const { progress, executionPlan } = archived
-    ? { progress: { sourceFile: null, done: 0, total: 0, percent: null, allDocsDone: 0, allDocsTotal: 0, byFile: [], nextItems: [] }, executionPlan: null }
-    : collectTaskProgress(taskDir, files);
+  const status = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : 'planning';
+  const phase = inferTaskPhase(status);
+  const isCompleted = archived || COMPLETED_STATUSES.has(status.toLowerCase());
 
   const createdMs = parseDateMs(raw.createdAt);
   const lastActivityMs = latestMtimeMs || createdMs || nowMs;
+  const idleDaysEstimate = Math.floor(Math.max(0, nowMs - lastActivityMs) / DAY_MS);
 
   let commitsSinceLastActivity = 0;
   let recentRepoCommits = [];
@@ -797,8 +858,9 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     commitsSinceLastActivity = newer.length;
     recentRepoCommits = newer.slice(0, 3);
 
-    if (Array.isArray(raw.relatedFiles) && raw.relatedFiles.length > 0) {
-      relatedFilesChanged = checkRelatedFilesDrift(repoRoot, raw.relatedFiles, lastActivityMs);
+    // Only check historical related-file git drift once task has been idle >= agingDays
+    if (idleDaysEstimate >= agingDays && Array.isArray(raw.relatedFiles) && raw.relatedFiles.length > 0) {
+      relatedFilesChanged = checkRelatedFilesDrift(repoRoot, gitInfo.headShort, raw.relatedFiles, lastActivityMs);
     }
 
     const dirtySet = new Map((gitInfo.workingTree?.files || []).map((f) => [f.path.toLowerCase(), f]));
@@ -886,7 +948,7 @@ function buildTaskEntry(repoRoot, taskDir, dirName, { archived = false, archiveM
     relatedFiles: Array.isArray(raw.relatedFiles) ? raw.relatedFiles : [],
     archived,
     archiveMonth,
-    hasTaskJson: safeStat(taskJsonPath).isFile,
+    hasTaskJson,
     lastActivityMs,
     lastActivityIso: new Date(lastActivityMs).toISOString(),
     activeSessions,
@@ -1052,9 +1114,9 @@ function linkParentChildTasks(activeTasks, archivedIndexByDir, { nowMs, staleDay
   }
 }
 
-function scanArchiveIndex(repoRoot, archiveRoot, nowMs) {
+function scanArchiveIndex(repoRoot, archiveRoot, nowMs, { gitInfo, staleDays, agingDays, forceRefresh = false }) {
   const cached = archiveScanCache.get(archiveRoot);
-  if (cached && nowMs - cached.at < ARCHIVE_CACHE_TTL_MS) {
+  if (!forceRefresh && cached && nowMs - cached.at < ARCHIVE_CACHE_TTL_MS) {
     return cached.data;
   }
   const indexByDir = new Map();
@@ -1073,7 +1135,6 @@ function scanArchiveIndex(repoRoot, archiveRoot, nowMs) {
     }
   }
 
-  // Sort newest months/names first so we only read full metadata for recent 60 archives
   candidates.sort((a, b) => {
     const m = b.archiveMonth.localeCompare(a.archiveMonth);
     if (m !== 0) return m;
@@ -1081,13 +1142,15 @@ function scanArchiveIndex(repoRoot, archiveRoot, nowMs) {
   });
 
   for (const c of candidates) {
-    // Cheap index record for parent->children lookups across all archives
     const tj = safeReadJson(join(c.taskDir, 'task.json'), 32 * 1024);
-    const primary = toSafeFileUri(repoRoot, join(c.taskDir, 'implement.md'))
-      ? { uri: toSafeFileUri(repoRoot, join(c.taskDir, 'implement.md')), name: 'implement.md' }
-      : toSafeFileUri(repoRoot, join(c.taskDir, 'prd.md'))
-        ? { uri: toSafeFileUri(repoRoot, join(c.taskDir, 'prd.md')), name: 'prd.md' }
-        : null;
+    const implPath = join(c.taskDir, 'implement.md');
+    const prdPath = join(c.taskDir, 'prd.md');
+    let primary = null;
+    if (safeStat(implPath).isFile) {
+      primary = { uri: toSafeFileUri(repoRoot, implPath), name: 'implement.md' };
+    } else if (safeStat(prdPath).isFile) {
+      primary = { uri: toSafeFileUri(repoRoot, prdPath), name: 'prd.md' };
+    }
     indexByDir.set(c.dirName, {
       dirName: c.dirName,
       archiveMonth: c.archiveMonth,
@@ -1097,14 +1160,34 @@ function scanArchiveIndex(repoRoot, archiveRoot, nowMs) {
     });
   }
 
-  const result = { totalArchived: candidates.length, recentCandidates: candidates.slice(0, 60), indexByDir };
+  const archivedTasks = candidates.slice(0, 60).map((c) =>
+    buildTaskEntry(repoRoot, c.taskDir, c.dirName, {
+      archived: true,
+      archiveMonth: c.archiveMonth,
+      gitInfo,
+      nowMs,
+      staleDays,
+      agingDays,
+    })
+  );
+
+  const result = { totalArchived: candidates.length, archivedTasks, indexByDir };
   archiveScanCache.set(archiveRoot, { at: nowMs, data: result });
   return result;
 }
 
-function scanDocsTree(repoRoot, subDir, maxDepth = 3) {
+function scanDocsTree(repoRoot, subDir, nowMs, forceRefresh = false, maxDepth = 3) {
+  const cacheKey = `${repoRoot}|${subDir}`;
+  const cached = docsTreeCache.get(cacheKey);
+  if (!forceRefresh && cached && nowMs - cached.at < DOCS_CACHE_TTL_MS) {
+    return cached.items;
+  }
+
   const baseDir = join(repoRoot, '.trellis', subDir);
-  if (!safeStat(baseDir).isDirectory) return [];
+  if (!safeStat(baseDir).isDirectory) {
+    docsTreeCache.set(cacheKey, { at: nowMs, items: [] });
+    return [];
+  }
   const items = [];
 
   function walk(dir, depth) {
@@ -1134,6 +1217,7 @@ function scanDocsTree(repoRoot, subDir, maxDepth = 3) {
 
   walk(baseDir, 0);
   items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  docsTreeCache.set(cacheKey, { at: nowMs, items });
   return items;
 }
 
@@ -1177,10 +1261,11 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
     };
   }
 
+  const forceRefresh = Boolean(options.forceRefresh);
   const developer = readDeveloper(repoRoot);
   const gitInfo = options.skipGit
     ? { isGit: false, branch: null, commits: [], localBranches: new Set(), workingTree: { total: 0, modified: 0, added: 0, untracked: 0, deleted: 0, files: [] } }
-    : inspectGitRepo(repoRoot, nowMs);
+    : inspectGitRepo(repoRoot, nowMs, forceRefresh);
   const sessionState = scanActiveSessions(repoRoot);
 
   const tasksDir = join(repoRoot, '.trellis', 'tasks');
@@ -1204,17 +1289,8 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
   }
 
   const archiveRoot = join(tasksDir, 'archive');
-  const archiveScan = scanArchiveIndex(repoRoot, archiveRoot, nowMs);
-  const archivedTasks = archiveScan.recentCandidates.map((c) =>
-    buildTaskEntry(repoRoot, c.taskDir, c.dirName, {
-      archived: true,
-      archiveMonth: c.archiveMonth,
-      gitInfo,
-      nowMs,
-      staleDays,
-      agingDays,
-    })
-  );
+  const archiveScan = scanArchiveIndex(repoRoot, archiveRoot, nowMs, { gitInfo, staleDays, agingDays, forceRefresh });
+  const archivedTasks = archiveScan.archivedTasks;
 
   linkParentChildTasks(activeTasks, archiveScan.indexByDir, { nowMs, staleDays, agingDays });
 
@@ -1273,8 +1349,8 @@ export function scanTrellisWorkspace(workspaceInput, options = {}) {
       .reduce((max, t) => Math.max(max, t.idleDays), 0),
   };
 
-  const specs = scanDocsTree(repoRoot, 'spec', 3);
-  const journals = scanDocsTree(repoRoot, 'workspace', 3);
+  const specs = scanDocsTree(repoRoot, 'spec', nowMs, forceRefresh, 3);
+  const journals = scanDocsTree(repoRoot, 'workspace', nowMs, forceRefresh, 3);
   const workflowFile = safeFileWithin(repoRoot, join(repoRoot, '.trellis', 'workflow.md'));
 
   return {
