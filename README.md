@@ -7,6 +7,7 @@
     <a href="./README.zh-CN.md">中文文档</a>
   </p>
   <p>
+    <a href="https://github.com/wkin-t/trellis-board/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wkin-t/trellis-board/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
     <a href="./package.json"><img src="https://img.shields.io/github/package-json/v/wkin-t/trellis-board?style=flat-square&label=version&color=2563EB" alt="Version" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/github/license/wkin-t/trellis-board?style=flat-square&color=16A34A" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Antigravity-Sidecar%20Plugin-182230?style=flat-square" alt="Antigravity Sidecar Plugin" />

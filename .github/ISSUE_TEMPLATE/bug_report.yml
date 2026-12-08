@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Trellis Board
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to see instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Provide minimal steps (or sanitized `.trellis/` / `implement.md` snippet) to reproduce.
+      placeholder: |
+        1. Open Trellis Board in a workspace with ...
+        2. Scroll / click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Node.js version, Antigravity version, and Trellis version.
+      placeholder: "Windows 11 / macOS 15, Node v22.x, Trellis 0.6.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sidecar logs / Screenshots (optional)
+      description: Attach screenshots or sanitized excerpts from `~/.gemini/antigravity/sidecar_data/trellis-board/trellis_board/logs/sidecar.log` (remove any private paths or tokens).
