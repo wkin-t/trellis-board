@@ -1170,16 +1170,28 @@
     }
 
     const activeDirSet = new Set((proj.tasks || []).map((t) => t.dirName));
+    const focusedDir = state.resolvedFocusedDir || '';
+    let excludedFocused = false;
     let list = (proj.tasks || []).filter(matchQuery);
     if (state.taskFilter === 'risk') {
       list = list.filter((t) => t.freshness === 'stale' || t.freshness === 'aging' || t.freshness === 'completed_unarchived');
     } else if (!q) {
       // In default view, collapse child tasks inside their active parent's ordered children list
-      // so large backlogs don't flood the top-level feed.
-      list = list.filter((t) => !t.parent || !activeDirSet.has(t.parent));
+      // and omit the task already pinned in #active-focus-card to avoid duplicating it on screen.
+      list = list.filter((t) => {
+        if (focusedDir && t.dirName === focusedDir) {
+          excludedFocused = true;
+          return false;
+        }
+        return !t.parent || !activeDirSet.has(t.parent);
+      });
     }
 
     if (list.length === 0) {
+      if (excludedFocused) {
+        container.innerHTML = `<div class="muted-text" style="padding:2px 2px">当前活跃任务已在上方置顶展示。</div>`;
+        return;
+      }
       container.innerHTML = `
         <div class="empty">
           <p class="empty-title">${q ? '没有匹配搜索条件的任务' : state.taskFilter === 'risk' ? '太棒了，当前没有过时或遗忘任务' : '当前项目暂无活跃任务'}</p>
@@ -1201,18 +1213,22 @@
 
     // 1. Always render In-Progress Parent + Child tasks right on top
     if (ongoingItems.length > 0 && state.taskFilter !== 'risk') {
+      const ongoingTitle = excludedFocused
+        ? `其他进行中 · 父任务与活跃任务 (${ongoingItems.length})`
+        : `正在进行中 · 父任务与活跃任务 (${ongoingItems.length})`;
       html += `
         <div class="group-block">
-          <div class="group-header"><span class="group-dot dot-active"></span>正在进行中 · 父任务与活跃任务 (${ongoingItems.length})</div>
+          <div class="group-header"><span class="group-dot dot-active"></span>${ongoingTitle}</div>
           ${ongoingItems.map(renderTaskCard).join('')}
         </div>
       `;
     }
 
     // 2. Render Stale / Forgotten tasks below ongoing work (collapsed when ongoing tasks exist in default view, always expanded in "只看过时预警" or search)
+    const hasOngoing = ongoingItems.length > 0 || excludedFocused;
     if (staleItems.length > 0) {
-      const staleExpanded = state.taskFilter === 'risk' || Boolean(q) || ongoingItems.length === 0 || state.showStaleShelf;
-      if (state.taskFilter === 'risk' || Boolean(q) || ongoingItems.length === 0) {
+      const staleExpanded = state.taskFilter === 'risk' || Boolean(q) || !hasOngoing || state.showStaleShelf;
+      if (state.taskFilter === 'risk' || Boolean(q) || !hasOngoing) {
         html += `
           <div class="group-block">
             <div class="group-header"><span class="group-dot dot-stale"></span>过时 / 待跟进提醒 (${staleItems.length})</div>
