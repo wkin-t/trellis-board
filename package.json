@@ -7,7 +7,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --test packages/core/test/*.test.mjs packages/sidecar/test/*.test.mjs",
+    "test": "node --test packages/core/test packages/sidecar/test",
     "dev": "node packages/sidecar/src/standalone.mjs",
     "build:plugin": "node scripts/build-plugin.mjs",
     "install:plugin": "node scripts/install-plugin.mjs",
