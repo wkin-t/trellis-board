@@ -277,11 +277,13 @@
 
   function isTaskFlowing(task, focusedDir = '') {
     if (!task || task.archived) return false;
-    if (task.status === 'completed' || task.status === 'done' || task.freshness === 'completed_unarchived') return false;
+    const st = String(task.status || '').toLowerCase();
+    if (task.phase === 'plan' || st === 'planning' || st === 'plan' || st === 'todo' || st === 'draft') return false;
+    if (st === 'completed' || st === 'done' || task.freshness === 'completed_unarchived') return false;
     if (task.activeSessions && task.activeSessions.length > 0) return true;
     if (task.dirtyRelatedFiles && task.dirtyRelatedFiles.length > 0 && task.freshness !== 'stale') return true;
     if (focusedDir && task.dirName === focusedDir) {
-      return task.status === 'in_progress' || task.status === 'review' || task.freshness === 'active' || task.freshness === 'fresh';
+      return st === 'in_progress' || st === 'in-progress' || st === 'review' || st === 'in_review' || task.freshness === 'active' || task.freshness === 'fresh';
     }
     return false;
   }
