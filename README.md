@@ -9,7 +9,7 @@
   <p>
     <a href="https://github.com/wkin-t/trellis-board/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wkin-t/trellis-board/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
     <a href="./package.json"><img src="https://img.shields.io/github/package-json/v/wkin-t/trellis-board?style=flat-square&label=version&color=2563EB" alt="Version" /></a>
-    <a href="./LICENSE"><img src="https://img.shields.io/github/license/wkin-t/trellis-board?style=flat-square&color=16A34A" alt="License: MIT" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red?style=flat-square" alt="License: MITNC-1.0" /></a>
     <img src="https://img.shields.io/badge/Antigravity-Sidecar%20Plugin-182230?style=flat-square" alt="Antigravity Sidecar Plugin" />
     <a href="https://www.npmjs.com/package/@mindfoldhq/trellis"><img src="https://img.shields.io/badge/Trellis-0.6.x-0EA5E9?style=flat-square" alt="Trellis 0.6.x" /></a>
     <img src="https://img.shields.io/badge/mode-read--only-15803D?style=flat-square" alt="Read-Only" />
@@ -128,4 +128,4 @@ npm run install:plugin
 
 ## License
 
-[MIT](./LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)

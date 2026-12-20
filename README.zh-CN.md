@@ -9,7 +9,7 @@
   <p>
     <a href="https://github.com/wkin-t/trellis-board/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wkin-t/trellis-board/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 状态" /></a>
     <a href="./package.json"><img src="https://img.shields.io/github/package-json/v/wkin-t/trellis-board?style=flat-square&label=version&color=2563EB" alt="版本" /></a>
-    <a href="./LICENSE"><img src="https://img.shields.io/github/license/wkin-t/trellis-board?style=flat-square&color=16A34A" alt="MIT 开源协议" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red?style=flat-square" alt="MITNC-1.0 许可协议" /></a>
     <img src="https://img.shields.io/badge/Antigravity-Sidecar%20Plugin-182230?style=flat-square" alt="Antigravity Sidecar 插件" />
     <a href="https://www.npmjs.com/package/@mindfoldhq/trellis"><img src="https://img.shields.io/badge/Trellis-0.6.x-0EA5E9?style=flat-square" alt="兼容 Trellis 0.6.x" /></a>
     <img src="https://img.shields.io/badge/mode-read--only-15803D?style=flat-square" alt="纯只读模式" />
@@ -126,6 +126,6 @@ npm run install:plugin
 
 ---
 
-## 开源协议
+## 许可协议
 
-[MIT](./LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)
